@@ -278,7 +278,9 @@ def _dismiss(ctx: Ctx) -> None:
     for d in dismiss_overlays(ctx.sess.page, confirm_age=confirm_age):
         if d.get("confirmed"):
             ctx.expect("age check popup answered", "the store's own 'yes' pressed (daily checks the store's owner set "
-                       "up only; never 'no', never a date of birth)", f"clicked {d['button']!r} on: {d['text']!r}", True)
+                       "up only; never 'no', never a date of birth)",
+                       (f"the popup ({d['text']!r}) went away before {d['button']!r} was pressed" if d.get("gone")
+                        else f"clicked {d['button']!r} on: {d['text']!r}"), True)
             continue
         ctx.expect(f"{d['kind']} popup closed", "closed without accepting or subscribing",
                    (f"{d['button']} ({d['text']!r})" if d.get("aside") else f"clicked {d['button']!r} on: {d['text']!r}"),

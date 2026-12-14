@@ -184,6 +184,14 @@ class AgeGate(Exception):
     pass
 
 
+def _press(target) -> bool:
+    try:
+        target.click(timeout=3000)
+        return True
+    except Exception:  # noqa: BLE001  gone (drawn again) or covered
+        return False
+
+
 def _answer_age_gate(page, found: dict, confirm_age: bool, answered: bool) -> dict:
     """Free checks: never answered (AgeGate -> blocked). Daily checks the owner set up: press the gate's plain "yes"
     once; a gate that asks a date of birth, has no plain yes, or is still there afterwards -> AgeGate (blocked)."""
@@ -201,11 +209,19 @@ def _answer_age_gate(page, found: dict, confirm_age: bool, answered: bool) -> di
         raise AgeGate(f"age verification gate shown ('{said}') with no plain 'yes' to press, "
                       "so this test cannot continue")
     target = page.locator('[data-radar-target="confirm-age"]').first
-    try:
-        target.click(timeout=3000)
-    except Exception as e:  # noqa: BLE001
-        raise AgeGate(f"age verification gate shown ('{said}'); pressing {found['button']!r} did not work, "
-                      "so this test cannot continue") from e
+    if not _press(target):
+        # The app drew its popup again after its "Yes" was marked, so the press found nothing (App Review Test Store,
+        # 14 Dec, desktop: 1 check of 27 blocked). Look again and press the new "Yes" (a real press, never a script's).
+        page.wait_for_timeout(300)
+        try:
+            again = page.evaluate(FIND_JS)
+        except Exception:  # noqa: BLE001  page navigating
+            again = None
+        if not again or again.get("kind") != "age_gate":
+            return {**found, "kind": "age check", "confirmed": True, "gone": True}
+        if again.get("dob") or not again.get("button") or not _press(target):
+            raise AgeGate(f"age verification gate shown ('{said}'); pressing {found['button']!r} did not work, "
+                          "so this test cannot continue")
     page.wait_for_timeout(800)
     try:
         still = bool(target.count()) and target.is_visible()
