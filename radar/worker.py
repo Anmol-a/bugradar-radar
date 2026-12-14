@@ -132,7 +132,8 @@ def settings_for(monitor: dict, base: Settings, now: datetime | None = None) -> 
     storefront password, typed into the store's own password page only. shopify_* (29 Oct, Shopify review 2.2.1): a
     Shopify app store's menus and products as its admin lists them (monitors.shopify_data): the menu is always used,
     the products only while fresh (read in the last 24 h: the app reads them when the owner opens it, and an old price
-    would make a false alarm). Free checks keep the base settings."""
+    would make a false alarm). confirm_age_gate (14 Dec): the owner set these checks up, so an age gate's plain "yes"
+    is pressed (radar/core/overlays.py). Free checks keep the base settings (an age gate there is blocked)."""
     from radar.discovery import shopify_admin as sa
     s = base
     if monitor.get("quick", True):
@@ -140,7 +141,7 @@ def settings_for(monitor: dict, base: Settings, now: datetime | None = None) -> 
     data = monitor.get("shopify_data") if isinstance(monitor.get("shopify_data"), dict) else None
     menu, menu_note = sa.menu_links(data, monitor.get("url") or "")
     products = sa.admin_products(data, monitor.get("url") or "") if sa.fresh(data, now) else []
-    return replace(s, allow_cart_flow=bool(monitor.get("allow_cart", False)), check_store_down=True,
+    return replace(s, allow_cart_flow=bool(monitor.get("allow_cart", False)), check_store_down=True, confirm_age_gate=True,
                    store_password=monitor.get("store_password") or None,
                    store_password_unread=bool(monitor.get("store_password_unread")),
                    shopify_menu=tuple(menu), shopify_menu_note=menu_note, shopify_products=tuple(products),

@@ -7,7 +7,12 @@ Rules (privacy-preserving, honest):
                     NEVER Accept.
   newsletter etc -> click Close / No thanks / ×. Never fills or submits the form.
   location popup -> close it (stay on the store as reached).
-  age gate       -> NOT confirmed on the shopper's behalf: the test is reported as blocked.
+  age gate       -> free checks and benches: NOT confirmed, the test is reported as blocked.
+                    daily checks the store's owner set up (Settings.confirm_age_gate, 14 Dec): Radar is the owner's own
+                    tester, so it presses the gate's plain "yes" (never "no", never a date of birth) and tests the
+                    store behind it; a gate that stays, has no plain yes, or asks a date of birth -> blocked.
+                    Never a broken cart: App Review Test Store, 11-14 Dec, "Are you 18 or older?" was not known as an
+                    age gate and every check said 'buy button could not be clicked'.
 Every dismissal is recorded and shown in the report.
 """
 from __future__ import annotations
@@ -28,7 +33,7 @@ FIND_JS = r"""() => {
   // what a consent notice says (a product called "Cookie jar" in a sticky buy column is not one)
   const CONSENT = /\b(?:we|this (?:site|website|store|shop)) (?:use|uses) cookies|cookie (?:policy|settings|preferences|notice)|consent to (?:our|the) use|accept (?:all )?cookies|use of cookies|gdpr/i;
   const NECESSARY = /^(?:(?:accept|allow|use|continue with|save)\s+)?(?:only\s+)?(?:strictly\s+)?(?:necessary|essential|required)(?:\s+cookies)?(?:\s+only)?$/i;
-  all('[data-radar-target="dismiss"]').forEach(e => e.removeAttribute('data-radar-target'));
+  all('[data-radar-target="dismiss"], [data-radar-target="confirm-age"]').forEach(e => e.removeAttribute('data-radar-target'));
   const vw = innerWidth, vh = innerHeight;
   const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || 1) > 0.05; };
@@ -95,10 +100,23 @@ FIND_JS = r"""() => {
   }).slice(0, 3);
   const roots = [...new Set([...named.map(lift), ...cookieish, ...generic])];
   const text = e => (e.innerText || e.value || e.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+  // An age gate by what it SAYS. App Review Test Store (11 Dec): an age app's "Are you 18 or older?" / "You must be 18
+  // or older to enter this store" matched none of '18+', 'over 18', 'verify your age', so nothing closed it and every
+  // check said the buy button 'could not be clicked'.
+  const AGE = /\b(18|19|20|21|25)\s*\+|of legal (drinking )?age|legal drinking age|age verification|verify your age|confirm your age|are you (?:at least |over |above )?(?:18|19|20|21|25)\b|\b(?:18|19|20|21|25) (?:years )?(?:of age )?(?:or|and) (?:older|over|above)\b|you must be (?:at least |over |above )?(?:18|19|20|21|25)\b|over the age of (?:18|19|20|21|25)\b|date of birth/;
+  // Its plain "yes" (pressed on daily checks only, see dismiss_overlays): never "no" / "exit" / "I am under 18"
+  const YES = /^(?:yes\b.*|(?:i'?m|i am) (?:over |above |at least )?(?:18|19|20|21|25)\b.*|(?:over|above) (?:18|19|20|21|25)\b.*|enter(?: (?:the )?(?:site|store|shop))?|confirm(?: (?:my )?age)?|i confirm\b.*|continue|i agree\b.*|verify(?: (?:my )?age)?)$/i;
+  const NO = /\b(?:no|not|exit|leave|under|take me (?:back|away))\b/i;
   for (const root of roots) {
     const t = text(root).slice(0, 600).toLowerCase();
-    if (/\b(18|21)\s*\+|of legal (drinking )?age|age verification|verify your age|are you (over|above) (18|21)|date of birth/.test(t))
-      return {kind: 'age_gate', text: t.slice(0, 80)};
+    if (AGE.test(t)) {
+      const dob = /date of birth|birth ?date|birthday|\bdob\b/.test(t) || within(root,
+        'input[type="date"], input[type="number"], input[type="text"], input[type="tel"], select').filter(shown).length > 0;
+      const yes = dob ? null : within(root, 'button, a, [role="button"], input[type="button"], input[type="submit"]').filter(shown)
+        .find(c => { const x = text(c); return x.length <= 60 && YES.test(x) && !NO.test(x); });
+      if (yes) yes.setAttribute('data-radar-target', 'confirm-age');
+      return {kind: 'age_gate', text: t.slice(0, 80), button: yes ? text(yes).slice(0, 60) : '', dob};
+    }
     const kind = /cookie|consent|gdpr|tracking technologies/.test(t) ? 'cookie' :
                  /country|region|currency|ship to|location/.test(t) ? 'location' : 'popup';
     const clickables = within(root, 'button, a, [role="button"], [aria-label], .close, [class*="close" i]').filter(shown);
@@ -166,6 +184,39 @@ class AgeGate(Exception):
     pass
 
 
+def _answer_age_gate(page, found: dict, confirm_age: bool, answered: bool) -> dict:
+    """Free checks: never answered (AgeGate -> blocked). Daily checks the owner set up: press the gate's plain "yes"
+    once; a gate that asks a date of birth, has no plain yes, or is still there afterwards -> AgeGate (blocked)."""
+    said = found.get("text", "")
+    if not confirm_age:
+        raise AgeGate(f"age verification gate shown ('{said}'); Radar does not confirm age on "
+                      "a shopper's behalf, so this test cannot continue")
+    if found.get("dob"):
+        raise AgeGate(f"age verification gate asks for a date of birth ('{said}'); Radar never types one, "
+                      "so this test cannot continue")
+    if answered:
+        raise AgeGate(f"age verification gate stayed after pressing {found.get('button')!r} ('{said}'), "
+                      "so this test cannot continue")
+    if not found.get("button"):
+        raise AgeGate(f"age verification gate shown ('{said}') with no plain 'yes' to press, "
+                      "so this test cannot continue")
+    target = page.locator('[data-radar-target="confirm-age"]').first
+    try:
+        target.click(timeout=3000)
+    except Exception as e:  # noqa: BLE001
+        raise AgeGate(f"age verification gate shown ('{said}'); pressing {found['button']!r} did not work, "
+                      "so this test cannot continue") from e
+    page.wait_for_timeout(800)
+    try:
+        still = bool(target.count()) and target.is_visible()
+    except Exception:  # noqa: BLE001  the yes reloaded the page: the gate went with it
+        still = False
+    if still:
+        raise AgeGate(f"age verification gate stayed after pressing {found['button']!r} ('{said}'), "
+                      "so this test cannot continue")
+    return {**found, "kind": "age check", "confirmed": True}
+
+
 IFRAME_POPUPS_JS = r"""() => {
   const vw = innerWidth, vh = innerHeight; const out = [];
   document.querySelectorAll('iframe').forEach((f, i) => {
@@ -186,10 +237,12 @@ IFRAME_POPUPS_JS = r"""() => {
 
 
 
-def dismiss_overlays(page, rounds: int = 3) -> list[dict]:
+def dismiss_overlays(page, rounds: int = 3, confirm_age: bool = False) -> list[dict]:
     """Dismiss whatever overlays are open now. Returns what was dismissed.
-    Raises AgeGate if an age-verification gate is showing."""
+    An age-verification gate raises AgeGate, unless confirm_age (a daily check the store's owner set up) and the gate
+    has a plain "yes": then it is pressed and recorded as {'kind': 'age check', 'confirmed': True, ...}."""
     done: list[dict] = []
+    answered = False
     for _ in range(rounds):
         try:
             found = page.evaluate(FIND_JS)
@@ -202,8 +255,9 @@ def dismiss_overlays(page, rounds: int = 3) -> list[dict]:
                 continue
             break
         if found["kind"] == "age_gate":
-            raise AgeGate(f"age verification gate shown ('{found['text']}'); Radar does not confirm age on "
-                          "a shopper's behalf, so this test cannot continue")
+            done.append(_answer_age_gate(page, found, confirm_age, answered))
+            answered = True
+            continue
         if found.get("aside"):
             try:
                 n = page.evaluate(ASIDE_JS)

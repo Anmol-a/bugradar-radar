@@ -38,6 +38,15 @@ def test_monitor_row_maps_to_settings():
     assert (s.max_products, s.allow_cart_flow) == (base.max_products, True)
 
 
+def test_only_daily_checks_answer_an_age_gate():
+    """14 Dec: a daily check (the store's owner set it up) presses an age gate's plain yes; free checks and benches,
+    which run on the base settings, never do (blocked)."""
+    base = Settings()
+    assert base.confirm_age_gate is False
+    assert w.settings_for({"quick": True}, base).confirm_age_gate is True
+    assert w.settings_for({"quick": False, "allow_cart": True, "plan": "pro"}, base).confirm_age_gate is True
+
+
 def test_supabase_queue_calls_the_two_functions_with_the_service_key(monkeypatch):
     calls = []
 

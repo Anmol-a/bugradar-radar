@@ -249,6 +249,59 @@ def test_age_gate_is_never_confirmed(tmp_path):
     assert run.verdict in ("blocked", "degraded")
 
 
+def _age_scan(mode, tmp_path, **kw):
+    srv, url = serve(mode)
+    try:
+        run, _ = scan(url, _settings(tmp_path, **kw))
+    finally:
+        srv.shutdown()
+    return run, srv
+
+
+def test_age_gate_said_as_18_or_older_is_an_age_gate_not_a_broken_cart(tmp_path):
+    """App Review Test Store, 11-14 Dec: an age app's 'Are you 18 or older?' was not known as an age gate (Radar knew
+    '18+', 'over 18', 'verify your age'), nothing closed it, and every check said 'buy button could not be clicked'
+    (down, 🔴). A free check (confirm_age_gate off) must call it an age gate: BLOCKED, never a broken cart."""
+    run, srv = _age_scan("age_gate_older", tmp_path)
+    j = _case(run, "journey.")
+    assert j.verdict == "blocked" and "does not confirm age" in j.attempts[-1].error, \
+        (j.verdict, j.attempts[-1].error)
+    assert run.verdict in ("blocked", "degraded")
+    assert not [c.case_id for c in run.cases if c.verdict == "failed"], \
+        [(c.case_id, c.attempts[-1].error) for c in run.cases if c.verdict == "failed"]
+    assert not getattr(srv, "age_refused", 0)                  # never pressed "No"
+
+
+def test_daily_check_presses_yes_on_an_age_gate_and_tests_the_store(tmp_path):
+    """A daily check the store's owner set up (confirm_age_gate on): Radar is the owner's own tester, presses the
+    gate's Yes (never No), and the store behind it is tested like any other: healthy, with the answer recorded."""
+    run, srv = _age_scan("age_gate_older", tmp_path, confirm_age_gate=True)
+    assert run.verdict == "healthy", [(c.case_id, c.verdict, c.attempts[-1].error) for c in run.cases
+                                      if c.verdict != "passed"]
+    j = _case(run, "journey.")
+    checks = {c["what"]: c for s in j.attempts[-1].steps for c in s.checks}
+    assert checks["age check popup answered"]["ok"]
+    assert "Yes, I am 18 or older" in checks["age check popup answered"]["actual"]
+    assert checks["product added to cart"]["actual"].startswith("Ceramic Flower Vase")
+    assert not getattr(srv, "age_refused", 0)                  # never pressed "No"
+
+
+def test_daily_check_age_gate_whose_yes_does_nothing_is_blocked(tmp_path):
+    """The gate's Yes is pressed but the gate stays (the 'age_gate' mock's buttons do nothing): BLOCKED, not broken."""
+    run, _ = _age_scan("age_gate", tmp_path, confirm_age_gate=True)
+    j = _case(run, "journey.")
+    assert j.verdict == "blocked" and "stayed" in j.attempts[-1].error, (j.verdict, j.attempts[-1].error)
+    assert not [c.case_id for c in run.cases if c.verdict == "failed"]
+
+
+def test_age_gate_asking_a_date_of_birth_is_never_filled(tmp_path):
+    """Even on a daily check, Radar never types a date of birth: BLOCKED."""
+    run, _ = _age_scan("age_gate_dob", tmp_path, confirm_age_gate=True)
+    j = _case(run, "journey.")
+    assert j.verdict == "blocked" and "date of birth" in j.attempts[-1].error, (j.verdict, j.attempts[-1].error)
+    assert not [c.case_id for c in run.cases if c.verdict == "failed"]
+
+
 def test_theme_and_checkout_detected(tmp_path):
     run, _ = _scan("healthy", tmp_path, allow_cart_flow=False)
     assert run.sitemap_summary["theme"] == "Dawn" and run.sitemap_summary["checkout_app"] == "Shopify checkout"
