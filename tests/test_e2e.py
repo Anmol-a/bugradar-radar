@@ -286,6 +286,18 @@ def test_daily_check_presses_yes_on_an_age_gate_and_tests_the_store(tmp_path):
     assert not getattr(srv, "age_refused", 0)                  # never pressed "No"
 
 
+def test_daily_check_presses_yes_even_when_the_popup_is_drawn_again(tmp_path):
+    """App Review Test Store, 14 Dec (desktop, 1 check of 27): the age app drew its popup again right after Radar
+    marked "Yes", so the press found nothing and the check was BLOCKED ('pressing ... did not work'). Radar looks
+    again, presses the new "Yes", and nothing is blocked."""
+    run, srv = _age_scan("age_gate_redrawn", tmp_path, confirm_age_gate=True)
+    assert run.verdict == "healthy", [(c.case_id, c.verdict, c.attempts[-1].error) for c in run.cases
+                                      if c.verdict != "passed"]
+    assert not [c.case_id for c in run.cases if c.verdict == "blocked"], \
+        [(c.case_id, c.attempts[-1].error) for c in run.cases if c.verdict == "blocked"]
+    assert not getattr(srv, "age_refused", 0)                  # never pressed "No"
+
+
 def test_daily_check_age_gate_whose_yes_does_nothing_is_blocked(tmp_path):
     """The gate's Yes is pressed but the gate stays (the 'age_gate' mock's buttons do nothing): BLOCKED, not broken."""
     run, _ = _age_scan("age_gate", tmp_path, confirm_age_gate=True)

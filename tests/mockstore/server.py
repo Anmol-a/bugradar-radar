@@ -32,6 +32,8 @@ Modes (to prove Radar catches and heals what it should):
   age_gate_older   an age app's script-added gate, "Are you 18 or older?" / "Yes, I am 18 or older" / "No", short
                    class names, max z-index (App Review Test Store, 11 Dec: every check said 'buy button could not be
                    clicked') -> free check BLOCKED; daily check presses Yes, never No, and PASSES
+  age_gate_redrawn the same gate, drawn again right after Radar marks its "Yes" (once per page) -> Radar finds the
+                   new "Yes" and presses it; daily check PASSES with nothing blocked (App Review Test Store, 14 Dec)
   age_gate_dob     a gate that asks for a date of birth -> BLOCKED on every kind of check (Radar never types one)
   hostile          everything that broke Radar on the 4 Oct bench, at once: 40 hidden mega-menu
                    product links before the content, collections only inside a closed dropdown, a
@@ -766,6 +768,30 @@ class Handler(BaseHTTPRequestHandler):
         c = SimpleCookie(self.headers.get("Cookie", ""))
         return c["cart"].value if "cart" in c else None
 
+    AGE_APP = """<script>
+(() => { if (document.cookie.includes('age_ok=1')) return;
+  let cur = null;
+  const make = () => {
+    const g = document.createElement('div'); g.className = 'vav'; g.setAttribute('data-nosnippet', '');
+    g.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6)';
+    g.innerHTML = '<div class="vav__box" role="dialog" aria-modal="true" tabindex="-1" style="background:#fff;color:#1a1a1a;padding:24px;border-radius:12px;max-width:420px">' +
+      '<h2 class="vav__h">Are you 18 or older?</h2><p class="vav__b">You must be 18 or older to enter this store.</p>' +
+      '<div class="vav__actions"><button class="vav__btn" type="button">Yes, I am 18 or older</button> ' +
+      '<button class="vav__btn vav__btn--alt" type="button">No</button></div></div>';
+    const [yes, no] = g.querySelectorAll('button');
+    yes.onclick = () => { document.cookie = 'age_ok=1;path=/'; cur.remove(); };
+    no.onclick = () => { location.href = '/pages/age-refused'; };
+    return g; };
+  setTimeout(() => {
+    cur = make(); document.body.append(cur);
+    if (__REDRAW__) { let done = false;
+      new MutationObserver(() => { if (done || !cur.querySelector('[data-radar-target]')) return; done = true;
+        const fresh = make(); cur.replaceWith(fresh); cur = fresh; })
+        .observe(document.body, {subtree: true, attributes: true, attributeFilter: ['data-radar-target']}); }
+  }, 300);
+})();
+</script>"""
+
     OVERLAYS = {
         "kwikpass_popup": """<script>
 // GoKwik KwikPass login popup (shop025.example, shop100.example, shop008.example: 'could not click: <iframe
@@ -867,22 +893,11 @@ if (!document.cookie.includes('wall=')) document.addEventListener('DOMContentLoa
         # An age-verification app's gate as the App Review Test Store showed it (11 Dec): added by script after load,
         # a full-screen fixed layer with a short class name (no 'age' in it) and the max z-index, a role=dialog box
         # inside, wording "18 or older" (no "18+", no "over 18"). Yes remembers the answer in a cookie; No leaves.
-        "age_gate_older": """<script>
-(() => { if (document.cookie.includes('age_ok=1')) return;
-  setTimeout(() => {
-    const g = document.createElement('div'); g.className = 'vav'; g.setAttribute('data-nosnippet', '');
-    g.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6)';
-    g.innerHTML = '<div class="vav__box" role="dialog" aria-modal="true" tabindex="-1" style="background:#fff;color:#1a1a1a;padding:24px;border-radius:12px;max-width:420px">' +
-      '<h2 class="vav__h">Are you 18 or older?</h2><p class="vav__b">You must be 18 or older to enter this store.</p>' +
-      '<div class="vav__actions"><button class="vav__btn" type="button">Yes, I am 18 or older</button> ' +
-      '<button class="vav__btn vav__btn--alt" type="button">No</button></div></div>';
-    document.body.append(g);
-    const [yes, no] = g.querySelectorAll('button');
-    yes.onclick = () => { document.cookie = 'age_ok=1;path=/'; g.remove(); };
-    no.onclick = () => { location.href = '/pages/age-refused'; };
-  }, 300);
-})();
-</script>""",
+        "age_gate_older": AGE_APP.replace("__REDRAW__", "false"),
+        # The same app drawing its popup again right after a control in it is marked (once per page): the "Yes" Radar
+        # found a moment ago is gone when it is pressed (App Review Test Store, 14 Dec, desktop: 1 check of 27 said
+        # "pressing 'Yes, I am 18 or older' did not work")
+        "age_gate_redrawn": AGE_APP.replace("__REDRAW__", "true"),
         # A gate that asks for a date of birth: Radar never types one, even on a daily check -> BLOCKED
         "age_gate_dob": """<div class="age-verification" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff;z-index:99;padding:20vh 20px">
           <h2>Please verify your age</h2><p>Enter your date of birth to continue.</p>
