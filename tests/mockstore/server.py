@@ -27,7 +27,12 @@ Modes (to prove Radar catches and heals what it should):
   variant_required the vase has no size selected and its buy button is disabled until a size is
                    picked -> Radar picks the first in-stock size like a shopper and PASSES
   password         storefront password page -> verdict BLOCKED, nothing tested
-  age_gate         "Are you 18+?" gate on every page -> Radar never confirms age; tests BLOCKED
+  age_gate         "Are you 18+?" gate on every page -> a free check never confirms age; tests BLOCKED. A daily check
+                   (the owner set it up, confirm_age_gate) presses "Yes" and tests the store behind it
+  age_gate_older   an age app's script-added gate, "Are you 18 or older?" / "Yes, I am 18 or older" / "No", short
+                   class names, max z-index (App Review Test Store, 11 Dec: every check said 'buy button could not be
+                   clicked') -> free check BLOCKED; daily check presses Yes, never No, and PASSES
+  age_gate_dob     a gate that asks for a date of birth -> BLOCKED on every kind of check (Radar never types one)
   hostile          everything that broke Radar on the 4 Oct bench, at once: 40 hidden mega-menu
                    product links before the content, collections only inside a closed dropdown, a
                    disabled (aria-disabled) menu parent link, an off-screen product link, a WhatsApp
@@ -859,6 +864,29 @@ if (!document.cookie.includes('wall=')) document.addEventListener('DOMContentLoa
 </script>""",
         "age_gate": """<div class="age-gate" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:rgba(0,0,0,.9);color:#fff;z-index:99;padding:20vh 20px">
           <p>Are you 18+? You must be of legal age to enter this site.</p><button type="button">Yes, I am 18+</button> <button type="button">No</button></div>""",
+        # An age-verification app's gate as the App Review Test Store showed it (11 Dec): added by script after load,
+        # a full-screen fixed layer with a short class name (no 'age' in it) and the max z-index, a role=dialog box
+        # inside, wording "18 or older" (no "18+", no "over 18"). Yes remembers the answer in a cookie; No leaves.
+        "age_gate_older": """<script>
+(() => { if (document.cookie.includes('age_ok=1')) return;
+  setTimeout(() => {
+    const g = document.createElement('div'); g.className = 'vav'; g.setAttribute('data-nosnippet', '');
+    g.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6)';
+    g.innerHTML = '<div class="vav__box" role="dialog" aria-modal="true" tabindex="-1" style="background:#fff;color:#1a1a1a;padding:24px;border-radius:12px;max-width:420px">' +
+      '<h2 class="vav__h">Are you 18 or older?</h2><p class="vav__b">You must be 18 or older to enter this store.</p>' +
+      '<div class="vav__actions"><button class="vav__btn" type="button">Yes, I am 18 or older</button> ' +
+      '<button class="vav__btn vav__btn--alt" type="button">No</button></div></div>';
+    document.body.append(g);
+    const [yes, no] = g.querySelectorAll('button');
+    yes.onclick = () => { document.cookie = 'age_ok=1;path=/'; g.remove(); };
+    no.onclick = () => { location.href = '/pages/age-refused'; };
+  }, 300);
+})();
+</script>""",
+        # A gate that asks for a date of birth: Radar never types one, even on a daily check -> BLOCKED
+        "age_gate_dob": """<div class="age-verification" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff;z-index:99;padding:20vh 20px">
+          <h2>Please verify your age</h2><p>Enter your date of birth to continue.</p>
+          <input type="date" name="dob"> <button type="button">Enter</button></div>""",
     }
 
     MAIN_NAV = ('<nav><a href="/collections/home-decor">Home Decor</a> <a href="/collections/kitchen">Kitchen</a> '
@@ -1547,6 +1575,8 @@ if (!document.cookie.includes('lio=1')) setTimeout(() => {
             self.end_headers()
             return
         browser = bool(self.headers.get("Sec-Fetch-Mode"))      # Chromium sends it; Playwright's HTTP client doesn't
+        if path == "/pages/age-refused":                         # the age gate's "No": Radar must never press it
+            self.server.age_refused = getattr(self.server, "age_refused", 0) + 1
         if self.mode.startswith("robots_500_") or self.mode == "all_down":
             self.server.down_hits = getattr(self.server, "down_hits", []) + [path + (" (browser)" if browser else "")]
         if self.mode == "all_down" or (self.mode == "robots_500_home_down" and path in ("/robots.txt", "/")):

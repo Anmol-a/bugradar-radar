@@ -76,6 +76,10 @@ class Settings:
                                         # password the store's owner gave BugRadar; typed into the store's own
                                         # /password box and nowhere else (discover.enter_store_password). Never logged
     store_password_unread: bool = False  # the worker couldn't read a saved password this time: say so, never "give it"
+    confirm_age_gate: bool = False      # daily checks only (radar/worker.py settings_for, 14 Dec): the store's owner set
+                                        # the checks up, so Radar is the owner's own tester and presses an age gate's
+                                        # plain "yes" (never "no", never a date of birth). Free checks and benches
+                                        # leave it off: an age gate there is BLOCKED (radar/core/overlays.py)
     # Shopify app stores only (29 Oct, Shopify review 2.2.1): what the store's own Shopify admin says, read through the
     # Admin API by the app and handed over with the claimed monitor (radar/discovery/shopify_admin.py)
     shopify_menu: tuple = ()            # [{text, url, menu}]: every link in the store's Shopify menus -> smoke.shopify_menu

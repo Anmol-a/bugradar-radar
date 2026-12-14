@@ -272,8 +272,14 @@ def _market_prefix(url: str) -> str:
 
 def _dismiss(ctx: Ctx) -> None:
     """Close popups (newsletter / cookie: decline / location). Each one is recorded as a passed
-    check so the report shows exactly what Radar closed. Raises AgeGate (-> blocked)."""
-    for d in dismiss_overlays(ctx.sess.page):
+    check so the report shows exactly what Radar closed. Raises AgeGate (-> blocked); on a daily check the store's owner
+    set up (Settings.confirm_age_gate) an age gate's plain "yes" is pressed and recorded instead."""
+    confirm_age = bool(getattr(getattr(ctx.sess, "s", None), "confirm_age_gate", False))
+    for d in dismiss_overlays(ctx.sess.page, confirm_age=confirm_age):
+        if d.get("confirmed"):
+            ctx.expect("age check popup answered", "the store's own 'yes' pressed (daily checks the store's owner set "
+                       "up only; never 'no', never a date of birth)", f"clicked {d['button']!r} on: {d['text']!r}", True)
+            continue
         ctx.expect(f"{d['kind']} popup closed", "closed without accepting or subscribing",
                    (f"{d['button']} ({d['text']!r})" if d.get("aside") else f"clicked {d['button']!r} on: {d['text']!r}"),
                    True)

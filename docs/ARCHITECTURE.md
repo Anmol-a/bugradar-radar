@@ -56,7 +56,7 @@ radar/
     browser.py            Chromium, fresh context per attempt, tracing, screenshots, robots-aware goto,
                           settle() for client-side redirects
     overlays.py           cookie banners (declined), newsletter/location popups (closed, also in
-                          iframes), age gates (BLOCKED)
+                          iframes), age gates (free checks: BLOCKED; daily checks: plain "yes" pressed)
     robots.py             robots.txt rules
     storage.py            SQLite + per-site folders, incidents, locator cache, retention
   discovery/
@@ -155,7 +155,7 @@ endpoints every Shopify Online Store has: `/products.json`, `/products/<handle>.
 | Newsletter / cookie / location popups | closed before clicks; cookies DECLINED, never accepted; never subscribes | `newsletter_popup`, `cookie_banner` |
 | Size/colour must be chosen first | picks the first in-stock variant's options (select, radio, swatch) and asserts the form now carries it | `variant_required` |
 | Buy button not in a Shopify form (custom JS) | no guessing: the cart diff decides | `renamed_button`, `obscure_button` |
-| Age gate | never confirmed for the shopper → BLOCKED | `age_gate` |
+| Age gate | free checks / benches: never confirmed → BLOCKED. Daily checks the store's owner set up (`Settings.confirm_age_gate`, 14 Dec): the gate's plain "yes" is pressed (never "no", never a date of birth) and the store behind it is tested; a gate that stays, has no plain yes, or asks a date of birth → BLOCKED. Recognised by what it says ("18+", "18 or older", "you must be 18", "verify your age"…), never a broken cart (App Review Test Store, 11–14 Dec) | `age_gate`, `age_gate_older`, `age_gate_dob` |
 | Password-protected store | BLOCKED, nothing tested | `password` |
 | Bot challenge (Cloudflare etc.) | BLOCKED, no evasion; store can allowlist the User-Agent | unit-tested |
 | Not Shopify / headless | UNSUPPORTED | `not_shopify` |
