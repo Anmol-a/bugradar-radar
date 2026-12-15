@@ -356,8 +356,9 @@ def _note_currency(ctx: Ctx) -> None:
 
 
 # A store that says its prices depend on the shopper's region / location / store (15 Dec, flintstones.com.au: the product
-# page shows A$10.51 incl. GST, the cart A$10.83, and the page says "Prices and availability vary by region"):
-# a cart price that differs from the product page is then the store's own pricing, a warning, never a broken cart.
+# page shows A$10.51 incl. GST, the cart A$10.83 (also with no region chosen, on 2 products checked by hand), and the
+# page says "Prices and availability vary by region"): a cart price that differs from the product page may then be the
+# store's own pricing, so it is a WARNING that says so, never a broken cart.
 REGIONAL_PRICES_JS = r"""() => /pric(?:e|es|ing)(?:\s*(?:and|&)\s*availability)?\s+(?:may\s+|can\s+|will\s+)?(?:var(?:y|ies)|differs?|changes?)\s+(?:by|depending\s+on|based\s+on|across|between|with)\s+(?:each\s+|your\s+|the\s+|a\s+)?(?:region|location|store|state|area|post\s*code|pin\s*code|branch|suburb|yard)|(?:select|choose|change|set)\s+your\s+(?:region|location|store|branch|suburb|post\s*code|yard)/i
   .test((document.body && document.body.innerText) || '')"""
 
@@ -1310,8 +1311,7 @@ def _add_and_verify(ctx: Ctx, product: dict, variant: dict):
 
         def cart_price():
             pct = f" ({(line - want) * 100 / want:+.1f}%)" if want and line != want else ""
-            why = ("; the store says its prices vary by region or location, so the cart may hold the shopper's "
-                   "region price") if regional else ""
+            why = "; the store says its prices vary by region or location, so this may be intended" if regional else ""
             ctx.expect("unit price in cart", f"{money(want)} (the product page)", f"{money(line)}{pct}{why}", line == want)
             return f"{product['title']!r} costs {money(line)} in the cart, as on the product page"
         ctx.steps.run("cart_price_matches_page", cart_price, soft=regional)
