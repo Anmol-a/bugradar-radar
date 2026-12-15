@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - name: Restart on the new main (age check popups #32 + #33, 14 Dec)
+      - name: Restart on the new main (store currency + cart price step #34, 15 Dec)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -68,6 +68,8 @@ jobs:
             grep -c 'def _answer_age_gate' "$HOME/radar-src/radar/core/overlays.py" | sed 's/^/  age check popups known, Yes on daily checks (want 1): /';
             grep -c 'confirm_age_gate=True' "$HOME/radar-src/radar/worker.py" | sed 's/^/  daily checks may answer an age check (want 1): /';
             grep -c 'def _press(' "$HOME/radar-src/radar/core/overlays.py" | sed 's/^/  age popup drawn again: new Yes pressed (want 1): /';
+            grep -c 'def set_money_currency' "$HOME/radar-src/radar/discovery/shopify_data.py" | sed 's/^/  prices in the store own currency (want 1): /';
+            grep -c '"cart_price_matches_page"' "$HOME/radar-src/radar/checks/library.py" | sed 's/^/  cart price is its own step (want 1): /';
             { grep -c '^ANTHROPIC_API_KEY=.' "$HOME/radar.env" || true; } | sed 's/^/  Claude key in radar.env (want 1): /';
             { grep -c '^BUGRADAR_KEY=.' "$HOME/radar.env" || true; } | sed 's/^/  BugRadar key in radar.env (want 1): /';
             { grep -c RADAR_ALLOW_PRIVATE_HOSTS "$HOME/radar.env" || true; } | sed 's/^/  test switch NOT set on the worker (want 0): /';
