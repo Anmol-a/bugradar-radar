@@ -23,7 +23,7 @@ from urllib.parse import urlparse, urljoin
 from radar.core.browser import Session, RobotsBlocked, RateLimited
 from radar.core.models import StepResult
 from radar.discovery.shopify_data import (parse_product_data, price_ok, assess_add, parse_sent_variant_ids,
-                                          rupees, norm_text, prices_in_text)
+                                          rupees, money, set_money_currency, norm_text, prices_in_text)
 from radar.discovery.shopify_admin import MAX_ADMIN_PRODUCTS
 from radar.core.overlays import dismiss_overlays, AgeGate
 from radar.healing.locator import Healer, QUICK_SEL, LocatorNotFound, OTHER_CARD_FN, not_page
@@ -339,6 +339,29 @@ def _goto_patiently(ctx: Ctx, url: str):
         return resp, secs
 
 
+def _note_currency(ctx: Ctx) -> None:
+    """Prices Radar writes are in the store's own currency (15 Dec: an Australian store read '₹10.51' for A$10.51).
+    Shopify puts it on every page (window.Shopify.currency.active); a page without it leaves the last one known."""
+    try:
+        cur = ctx.sess.evaluate("() => { const c = (window.Shopify || {}).currency || {}; "
+                                "return {active: c.active || '', rate: String(c.rate == null ? '1' : c.rate)} }") or {}
+    except Exception:  # noqa: BLE001  page navigating
+        return
+    try:
+        own = abs(float(cur.get("rate") or 1) - 1) < 1e-9    # a Markets conversion for this visitor is not the store's own
+    except (TypeError, ValueError):
+        own = False
+    if cur.get("active") and own:
+        set_money_currency(cur["active"])
+
+
+# A store that says its prices depend on the shopper's region / location / store (15 Dec, flintstones.com.au: the product
+# page shows A$10.51 incl. GST, the cart A$10.83, and the page says "Prices and availability vary by region"):
+# a cart price that differs from the product page is then the store's own pricing, a warning, never a broken cart.
+REGIONAL_PRICES_JS = r"""() => /pric(?:e|es|ing)(?:\s*(?:and|&)\s*availability)?\s+(?:may\s+|can\s+|will\s+)?(?:var(?:y|ies)|differs?|changes?)\s+(?:by|depending\s+on|based\s+on|across|between|with)\s+(?:each\s+|your\s+|the\s+|a\s+)?(?:region|location|store|state|area|post\s*code|pin\s*code|branch|suburb|yard)|(?:select|choose|change|set)\s+your\s+(?:region|location|store|branch|suburb|post\s*code|yard)/i
+  .test((document.body && document.body.innerText) || '')"""
+
+
 def _load(ctx: Ctx, url: str) -> str:
     resp, secs = _goto_patiently(ctx, url)
     status = resp.status if resp else ctx.sess.evaluate(
@@ -359,6 +382,7 @@ def _load(ctx: Ctx, url: str) -> str:
             raise RateLimited(f"{_path(url)} answered HTTP 429 (Too Many Requests): the platform is rate-limiting Radar, "
                               "this is not a store failure")
         ctx.expect("HTTP status", "< 400", status, status < 400)
+    _note_currency(ctx)
     title = (ctx.sess.evaluate("() => document.title") or "").strip()
     for _ in range(4):                      # some themes / apps set the title from a script after load
         if title:
@@ -1269,8 +1293,6 @@ def _add_and_verify(ctx: Ctx, product: dict, variant: dict):
                    f"{got['title']} (variant {got['variant_id']})" if got else f"NOT added; cart got: {others}",
                    got is not None)
         ctx.expect("quantity added", 1, got["qty_delta"])
-        ctx.expect("unit price in cart", rupees(variant["price"]), rupees(got["price"]),
-                   int(got["price"] or 0) == int(variant["price"]))
         ctx.expect("other paid products added", "none",
                    ", ".join(f"{l['title']} {rupees(l['price'])}" for l in r["paid_extras"]) or "none",
                    not r["paid_extras"])
@@ -1278,12 +1300,30 @@ def _add_and_verify(ctx: Ctx, product: dict, variant: dict):
         return f"cart has {product['title']!r} ×1 at {rupees(got['price'])}"
     ctx.steps.run("cart_received_this_product", verify)
 
+    # The product went in; its price is its own step (15 Dec). Different from the product page = a failure (the shopper
+    # pays more than the page said), or a warning when the store says its prices vary by region / location.
+    got = (state.get("r") or {}).get("target")
+    line = int(got["price"] or 0) if got else None
+    if got is not None:
+        want = int(variant["price"])
+        regional = line != want and bool(ctx.sess.evaluate(REGIONAL_PRICES_JS))
+
+        def cart_price():
+            pct = f" ({(line - want) * 100 / want:+.1f}%)" if want and line != want else ""
+            why = ("; the store says its prices vary by region or location, so the cart may hold the shopper's "
+                   "region price") if regional else ""
+            ctx.expect("unit price in cart", f"{money(want)} (the product page)", f"{money(line)}{pct}{why}", line == want)
+            return f"{product['title']!r} costs {money(line)} in the cart, as on the product page"
+        ctx.steps.run("cart_price_matches_page", cart_price, soft=regional)
+
     b_tot, a_tot = state.get("totals", (None, None))
     if b_tot is not None and a_tot is not None:
-        # soft: an automatic discount legitimately changes the total
+        # soft: an automatic discount legitimately changes the total. Measured against the price the cart gave the line
+        # (a different price than the page is reported once, above)
+        each = line if line is not None else int(variant["price"])
         ctx.steps.run("cart_total_increase", lambda: ctx.expect(
-            "cart total went up by", rupees(variant["price"]), rupees(int(a_tot) - int(b_tot)),
-            int(a_tot) - int(b_tot) == int(variant["price"])) and f"{rupees(b_tot)} → {rupees(a_tot)}", soft=True)
+            "cart total went up by", money(each), money(int(a_tot) - int(b_tot)),
+            int(a_tot) - int(b_tot) == each) and f"{money(b_tot)} → {money(a_tot)}", soft=True)
 
     if state.get("r") and state["r"]["free_extras"]:
         def gifts():
@@ -5549,7 +5589,7 @@ def cart_view_mismatches(where: str, view: dict, truth: dict, drawer: dict | Non
     if view.get("subtotal") is not None and totals and \
             not any(price_shown(round(t / 100, 2), [view["subtotal"]])[0] for t in totals):
         d = f", the drawer showed ₹{other['subtotal']:,.2f}" if other and other.get("subtotal") is not None else ""
-        out.append(f"subtotal differs: {where} shows ₹{view['subtotal']:,.2f}, /cart.js says {rupees(totals[0])}{d}")
+        out.append(f"subtotal differs: {where} shows {money(round(view['subtotal'] * 100))}, /cart.js says {money(totals[0])}{d}")
     return out
 
 

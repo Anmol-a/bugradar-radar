@@ -184,6 +184,38 @@ def test_blank_page_fails(tmp_path):
     assert c.verdict == "confirmed_fail" and "blank" in c.attempts[-1].error
 
 
+def test_region_priced_store_is_a_warning_in_its_own_currency(tmp_path):
+    """flintstones.com.au, 15 Dec (the first organic install): an Australian store whose cart holds the region price
+    (A$10.83, page A$10.51, 'Prices and availability vary by region'). Radar said 'Adding a product to the cart didn't
+    work: unit price in cart was ₹10.83 (expected ₹10.51)' (down). Now: the product was added, the price difference is a
+    warning that says why, and every price reads A$."""
+    run, _ = _scan("region_price", tmp_path)
+    for prefix in ("cart.", "journey."):
+        c = _case(run, prefix)
+        assert c.verdict != "confirmed_fail", (prefix, c.attempts[-1].error)
+        steps = {s.name: s for s in c.attempts[-1].steps}
+        assert steps["cart_received_this_product"].status == "pass", steps["cart_received_this_product"].error
+        price = steps["cart_price_matches_page"]
+        assert price.status == "warn", (price.status, price.error)
+        assert "A$1,299.00 (the product page)" in price.error and "A$1,337.97 (+3.0%)" in price.error, price.error
+        assert "vary by region or location" in price.error and "₹" not in price.error
+    assert run.verdict != "down", [(c.case_id, c.verdict, c.attempts[-1].error) for c in run.cases if c.verdict != "pass"]
+    assert not [c.case_id for c in run.cases if c.verdict == "confirmed_fail"]
+
+
+def test_cart_charging_more_than_the_page_still_fails_on_its_own_step(tmp_path):
+    """The same 3% more in the cart, with nothing on the store saying prices vary: the shopper pays more than the page
+    said, so 'unit price in cart' FAILS, on its own step; the product itself was added (that step passes)."""
+    run, _ = _scan("cart_price_higher", tmp_path)
+    c = _case(run, "cart.")
+    assert c.verdict == "confirmed_fail", c.attempts[-1].error
+    assert c.attempts[-1].failed_step == "cart_price_matches_page"
+    assert "unit price in cart: expected ₹1,299.00 (the product page), got ₹1,337.97 (+3.0%)" in c.attempts[-1].error, \
+        c.attempts[-1].error
+    steps = {s.name: s for s in c.attempts[-1].steps}
+    assert steps["cart_received_this_product"].status == "pass"
+
+
 def test_store_sending_wrong_product_is_caught_with_names(tmp_path):
     """The store's own buy button sends another product's id: must fail, naming both products."""
     run, _ = _scan("wrong_variant", tmp_path)

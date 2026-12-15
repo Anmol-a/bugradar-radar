@@ -6,6 +6,7 @@ Why: Shopify stores differ in theme CSS but all expose the same data:
   - /cart.js                              (what is actually in the cart)
 Reading these is far more robust than guessing per-theme selectors.
 """
+from contextvars import ContextVar
 import json
 
 
@@ -203,11 +204,35 @@ def assess_add(before: dict, after: dict, product: dict, expected_variant: int |
             "sent_ok": (not foreign) if sent_ids else None, "sent_foreign": foreign}
 
 
-def rupees(paise) -> str:
+# 15 Dec: the first organic install was an Australian store, and every price Radar wrote for it read '₹10.51' for
+# A$10.51. Prices are written in the store's own currency: Shopify.currency.active on each page Radar opens
+# (checks/library.py _load) and cart.js 'currency' (add_to_cart); INR until a page says otherwise (most stores).
+_SIGNS = {"INR": "₹", "AUD": "A$", "USD": "$", "CAD": "CA$", "NZD": "NZ$", "SGD": "S$", "HKD": "HK$", "GBP": "£",
+          "EUR": "€", "JPY": "¥"}
+_money_code = ContextVar("radar_money_code", default="INR")
+
+
+def set_money_currency(code) -> None:
+    """The currency every price Radar writes is shown in; anything that isn't a 3-letter code means INR."""
+    c = str(code or "").strip().upper()
+    _money_code.set(c if len(c) == 3 and c.isalpha() else "INR")
+
+
+def money_currency() -> str:
+    return _money_code.get()
+
+
+def money(cents) -> str:
+    """Shopify amounts (cents / paise) as the shopper reads them: '₹1,299.00', 'A$10.51', 'AED 59.00'."""
     try:
-        return f"₹{int(paise) / 100:,.2f}"
+        amount = int(cents) / 100
     except (TypeError, ValueError):
-        return str(paise)
+        return str(cents)
+    code = _money_code.get()
+    return f"{_SIGNS.get(code, code + ' ')}{amount:,.2f}"
+
+
+rupees = money      # the old name: every caller now gets the store's own currency
 
 
 def norm_text(s: str) -> str:

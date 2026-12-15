@@ -222,6 +222,8 @@ def scan(url: str, settings: Settings, device: str = "desktop", storage: Storage
     neither asks Shopify's data endpoints again nor posts the store password again (both were being throttled)."""
     from radar.runner.profiles import filter_suites, settings_for_profile
     progress = progress or (lambda *_: None)
+    from radar.discovery.shopify_data import set_money_currency
+    set_money_currency("")                  # INR until the store's pages say its own currency (checks/library.py _load)
     base = normalize_url(url)
     site_id = site_id_from_url(base)
     s = settings_for_profile(profile, settings).for_site(site_id)
