@@ -1548,3 +1548,20 @@ def test_a_page_that_vouches_for_no_stock_is_never_judged_from_the_page():
            "handle": "v"}
     assert {v["id"]: v["available"] for v in product_from_this_page(one, "v")["variants"]} == {1: False, 2: True}
     assert product_from_this_page({"full": {"variants": [{"id": 1, "price": 1, "available": False}]}, "handle": "v"}, "v") is None
+
+
+def test_prices_are_written_in_the_stores_own_currency():
+    """15 Dec: an Australian store read '₹10.51' for A$10.51. INR stays the default (most stores)."""
+    from radar.discovery.shopify_data import money, rupees, set_money_currency
+    try:
+        set_money_currency("")
+        assert money(129900) == "₹1,299.00" and rupees(129900) == "₹1,299.00"
+        set_money_currency("aud")
+        assert money(1051) == "A$10.51" and rupees(108300) == "A$1,083.00"
+        set_money_currency("AED")
+        assert money(5900) == "AED 59.00"
+        set_money_currency("not a code")
+        assert money(1051) == "₹10.51"
+        assert money(None) == "None"
+    finally:
+        set_money_currency("")

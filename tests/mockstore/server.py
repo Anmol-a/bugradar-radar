@@ -6,6 +6,11 @@ Modes (to prove Radar catches and heals what it should):
                    -> Radar must HEAL the locator and still pass
   broken_price     one product's structured price is 0 -> that product test must FAIL (confirmed)
   cart_broken      /cart/add.js returns 500 -> cart (critical) must FAIL -> run verdict DOWN
+  cart_price_higher  the cart charges 3% more than the product page, and the store says nothing about it -> the product
+                   IS added (that step passes); 'unit price in cart' FAILS on its own step (the shopper pays more)
+  region_price     flintstones.com.au (15 Dec): an Australian store (Shopify.currency AUD, cart.js 'currency': 'AUD'),
+                   its pages say 'Pricing & availability may vary depending on each location', the cart holds the
+                   region price (+3%) -> a WARNING, never a broken cart, and every price Radar writes reads A$, not ₹
   obscure_button   buy button says "Grab it" with no telling attributes -> heuristic cannot match;
                    only the LLM rung can heal it (tests use a fake LLM)
   not_shopify      no Shopify markers -> verdict UNSUPPORTED, no tests generated
@@ -969,6 +974,11 @@ if (!document.cookie.includes('ifp=1')) setTimeout(() => {
     }
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", set_cart=None):
+        if self.mode == "region_price" and isinstance(body, str) and ctype.startswith("text/html") and "</body>" in body:
+            # flintstones.com.au (15 Dec): an Australian store, Shopify.currency AUD at rate 1, and a note on its pages
+            body = body.replace("</head>", "<script>window.Shopify = window.Shopify || {}; "
+                                "Shopify.currency = {active: 'AUD', rate: '1.0'};</script></head>", 1).replace(
+                "</body>", '<p class="region-note">Pricing &amp; availability may vary depending on each location.</p></body>', 1)
         if self.mode in self.WA_SNIPPETS and isinstance(body, str) and ctype.startswith("text/html") and "</body>" in body \
                 and (self.mode != "wa_product_only" or urlparse(self.path).path.startswith("/products/")):
             body = body.replace("</body>", self.WA_SNIPPETS[self.mode] + "</body>", 1)
@@ -2005,7 +2015,8 @@ document.querySelector('.join').onclick = () => parent.postMessage('kp-joined', 
                     return self._send(429, "Too Many Requests", "text/plain")
             items = CARTS[cid]
             return self._json({"items": items, "item_count": sum(i["quantity"] for i in items),
-                               "total_price": sum(i.get("price", 0) * i["quantity"] for i in items)}, set_cart=new)
+                               "total_price": sum(i.get("price", 0) * i["quantity"] for i in items),
+                               "currency": "AUD" if self.mode == "region_price" else "INR"}, set_cart=new)
         if path == "/cart/change":            # Shopify: GET /cart/change?line=N&quantity=Q, then back to the cart page
             if self.mode != "cart_remove_broken":
                 self._change(cid, int((q.get("line") or ["0"])[0]), int((q.get("quantity") or ["0"])[0]))
@@ -2689,6 +2700,8 @@ async function addToCart(id){ const r = await fetch('/cart/add.js',{method:'POST
                 return self._json({"status": 422, "message": "Cart Error",
                                    "description": f"The product '{p['title']}' is already sold out."}, 422)
             price = int(float(next(v["price"] for v in p["variants"] if v["id"] == vid)) * 100)
+            if self.mode in ("region_price", "cart_price_higher"):
+                price = round(price * 1.03)          # the cart's price is 3% above the product page's
             CARTS[cid].append({"id": vid, "variant_id": vid, "product_id": p["id"], "handle": p["handle"],
                                "title": p["title"], "product_title": p["title"], "price": price, "quantity": 1})
             return self._json(CARTS[cid][-1], set_cart=new)
