@@ -1,0 +1,16 @@
+# One-off: which code do Contabo's workers run? Look only. Removed afterwards.
+name: ops-contabo-key
+on:
+  push:
+    branches: [ops/contabo-claude-key]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: [self-hosted, radar]
+    timeout-minutes: 5
+    steps:
+      - run: |
+          date; grep -nE "git |cd |flock|exec|python" /home/radar/radar-worker.sh | sed -E 's/(KEY|TOKEN|SECRET)=[^ ]+/\1=***/g'
+          for p in $(pgrep -f "radar worker"); do d=$(readlink /proc/$p/cwd); echo "pid $p in $d since $(ps -o lstart= -p $p)"; done
+          d=$(readlink /proc/$(pgrep -f "python.* radar worker" | head -1)/cwd); git -C "$d" log -1 --format='code: %h %s'; grep -c CLAUDE_MIN_TOKENS "$d/radar/healing/llm.py" || true
