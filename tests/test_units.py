@@ -160,6 +160,19 @@ def test_openai_compat_and_budget_and_errors():
     assert boom.complete_json("s", "u") is None and "OSError" in boom.errors[0]
 
 
+def test_claude_has_room_to_think_and_answer():
+    """27 Dec: Claude 5.5 spends ~200 tokens thinking first; under the callers' 80-300 its JSON was cut off (llm-check 2/22)."""
+    def claude(url, headers, body):
+        whole, thinking = '{"verdict": "radar_problem"}', 210
+        room = body["max_tokens"] - thinking - 100
+        return {"content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": whole if room >= 0 else whole[:9]}],
+                "stop_reason": "end_turn" if room >= 0 else "max_tokens", "usage": {"input_tokens": 900, "output_tokens": 310}}
+    c = LLMClient("anthropic", "claude-haiku-5-5", 9, api_key="k", transport=claude)
+    for asked in (80, 120, 250, 300):               # what assist, triage and healing ask for
+        assert c.complete_json("s", "u", max_tokens=asked) == {"verdict": "radar_problem"}, asked
+    assert c.errors == []
+
+
 def test_make_client_auto(monkeypatch):
     for k in ("ANTHROPIC_API_KEY", "RADAR_LLM_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
