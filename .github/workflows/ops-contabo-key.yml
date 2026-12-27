@@ -1,5 +1,4 @@
-# One-off (27 Dec 2026): put the renewed ANTHROPIC_API_KEY on our own Contabo box. Lives on this branch only and is
-# removed afterwards. Never prints a key. Step 2: write the key, see what keeps the workers alive.
+# One-off (27 Dec 2026), step 3: restart the workers so they load the renewed key. Branch only, removed afterwards.
 name: ops-contabo-key
 on:
   push:
@@ -7,56 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  write:
+  restart:
     runs-on: [self-hosted, radar]
-    timeout-minutes: 12
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - name: Write the new key into radar.env (only that line)
+      - name: Wait for a quiet moment, restart, check the key in use
         env:
           NEW_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           python3 - <<'PY'
-          import os, tempfile
-          f, new = "/home/radar/radar.env", os.environ["NEW_KEY"]
-          assert new.startswith("sk-ant-") and new == new.strip() and "\n" not in new
-          old = open(f).read(); lines = old.split("\n")
-          hit = [i for i, l in enumerate(lines) if l.startswith("ANTHROPIC_API_KEY=")]
-          assert len(hit) == 1, f"{len(hit)} lines"
-          lines[hit[0]] = "ANTHROPIC_API_KEY=" + new
-          fd, t = tempfile.mkstemp(dir="/home/radar", prefix=".radar.env.")
-          os.write(fd, "\n".join(lines).encode()); os.fsync(fd); os.fchmod(fd, 0o600); os.close(fd); os.replace(t, f)
-          now = open(f).read().split("\n")
-          print("written:", now[hit[0]].endswith(new), "| other lines unchanged:", [l for i, l in enumerate(now) if i != hit[0]] == [l for i, l in enumerate(old.split("\n")) if i != hit[0]], "| mode:", oct(os.stat(f).st_mode & 0o777))
-          PY
-      - name: What keeps the workers alive (names only)
-        run: |
-          for p in $(pgrep -f "radar worker"); do
-            echo "pid $p ppid $(ps -o ppid= -p $p | tr -d ' ') started $(ps -o lstart= -p $p) cgroup $(cut -d: -f3 /proc/$p/cgroup | head -1)"
-            q=$(ps -o ppid= -p $p | tr -d ' '); [ "$q" -gt 1 ] && echo "   parent: $(ps -o args= -p $q | cut -c1-160)"; done
-          for u in $(for p in $(pgrep -f "radar worker"); do grep -o '[^/]*\.service' /proc/$p/cgroup | tail -1; done | sort -u); do
-            systemctl show "$u" -p Id -p User -p Restart -p EnvironmentFiles -p KillMode -p RestartUSec --no-pager; done
-          (crontab -l 2>/dev/null || echo "no crontab") | grep -v '^#' | sed -E 's/(KEY|TOKEN|SECRET)=[^ ]+/\1=***/g'
-      - name: Why Claude's answers get cut off (3 calls)
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          . "$HOME/radar-venv/bin/activate"
-          python - <<'PY'
-          from radar.core.config import load_settings
-          from radar.healing import llm as L
-          from radar.healing.llm import make_client
-          from radar import llmcheck
-          for mult in (1, 4):
-              n = {"c": 0}
-              def tr(url, h, b, mult=mult, n=n):
-                  b = dict(b, max_tokens=b["max_tokens"] * mult)
-                  r = L._http_post(url, h, b); n["c"] += 1
-                  if n["c"] <= 3: print("x%d" % mult, "limit", b["max_tokens"], "| stop:", r.get("stop_reason"), "| blocks:", [x.get("type") for x in r.get("content", [])], "| out tokens:", r["usage"]["output_tokens"], "| details:", r["usage"].get("output_tokens_details"))
-                  return r
-              c = make_client(load_settings()); c.transport = tr; c.max_calls = 100 if mult == 4 else 3
-              if mult == 1:
-                  import io, contextlib
-              r = llmcheck.run(c)
-              if mult == 4: print("RESULT with a 4x limit:", r["correct"], "/", r["total"], "held-out", r["held_out"], "cost", r["est_usd"], "secs", r["secs"], "errors", len(r["errors"]))
+          import fcntl, glob, os, signal, time
+          new = os.environ["NEW_KEY"]
+          def workers():
+              out = {}
+              for p in glob.glob("/proc/[0-9]*"):
+                  try:
+                      a = open(p + "/cmdline").read().split("\0")
+                      if "radar" in a and "worker" in a and "--poll" in a and "python" in os.path.basename(a[0]):
+                          env = dict(x.split("=", 1) for x in open(p + "/environ").read().split("\0") if "=" in x)
+                          out[int(p[6:])] = env.get("ANTHROPIC_API_KEY") == new
+                  except OSError: pass
+              return out
+          old = workers(); print("before:", old, flush=True)
+          f = open("/tmp/radar-one-store.lock", "a+"); t = time.time()
+          while True:
+              try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+              except OSError:
+                  if time.time() - t > 1800: raise SystemExit("a store check ran for 30 min; nothing restarted")
+                  time.sleep(5)
+          print(f"no store check running (waited {int(time.time()-t)} s)", flush=True)
+          for p in old:
+              try: os.kill(p, signal.SIGTERM)
+              except ProcessLookupError: pass
+          fcntl.flock(f, fcntl.LOCK_UN); f.close()
+          for _ in range(40):
+              time.sleep(5); now = workers()
+              if len(now) >= len(old) and not set(now) & set(old): break
+          print("after:", now)
+          assert len(now) >= len(old) and all(now.values()) and not set(now) & set(old), "check the workers"
+          print("ALL WORKERS BACK WITH THE NEW KEY")
           PY
