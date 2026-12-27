@@ -42,6 +42,10 @@ def _http_post(url: str, headers: dict, body: dict) -> dict:
         return json.loads(r.read().decode())
 
 
+# Claude 5.5 models think before they answer, and the thinking counts against max_tokens: with the callers' 80-300 the
+# answer was cut off mid-JSON (27 Dec, llm-check 2/22; with 1000: 20/22). A ceiling, not a target: unused room is free.
+CLAUDE_MIN_TOKENS = 1000
+
 DEFAULT_MODEL = {"openai": "gpt-5-mini", "anthropic": "claude-haiku-5-5", "openai_compat": ""}
 OPENAI_BASE = "https://api.openai.com/v1"
 
@@ -115,7 +119,7 @@ class LLMClient:
                 resp = self.transport(
                     "https://api.anthropic.com/v1/messages",
                     {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"},
-                    {"model": self.model, "max_tokens": max_tokens, "system": system,
+                    {"model": self.model, "max_tokens": max(max_tokens * 4, CLAUDE_MIN_TOKENS), "system": system,
                      "messages": [{"role": "user", "content": content if imgs else user}]})
                 text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
                 u = resp.get("usage", {})

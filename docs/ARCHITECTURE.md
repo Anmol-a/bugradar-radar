@@ -1373,6 +1373,7 @@ state. 4. Report section "Store profile". Exit: bench shows a profile for every 
 Each new check template gets a mock mode that fails on the old code, as for every rule so far.
 
 ## Change log
+- 27 Dec 2026: Claude's reply limit raised (at least 1000 tokens, else 4x what the caller asks). Claude 5.5 thinks before it answers and the thinking counts against the limit, so most answers were cut off mid-JSON and Radar recorded "no answer": `llm-check` 2/22 before, 20/22 after, about $0.0003 a call. The API key was also renewed on GitHub and Contabo (the old one had expired on 28 Nov).
 
 - **v0.20 19 Oct 04:30 UTC (weekly loop):** shop045.example (Contabo probe) was not judged: a full-page region gateway
   'INDIA VISIT NOW | EUROPE VISIT NOW' with no close control covered every card. The choice whose own panel names the
