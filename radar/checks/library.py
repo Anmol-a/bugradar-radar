@@ -356,7 +356,7 @@ def _note_currency(ctx: Ctx) -> None:
         set_money_currency(cur["active"])
 
 
-# A store that says its prices depend on the shopper's region / location / store (15 Dec, flintstones.com.au: the product
+# A store that says its prices depend on the shopper's region / location / store (15 Dec, an Australian store: the product
 # page shows A$10.51 incl. GST, the cart A$10.83 (also with no region chosen, on 2 products checked by hand), and the
 # page says "Prices and availability vary by region"): a cart price that differs from the product page may then be the
 # store's own pricing, so it is a WARNING that says so, never a broken cart.

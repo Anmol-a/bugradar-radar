@@ -185,7 +185,7 @@ def test_blank_page_fails(tmp_path):
 
 
 def test_region_priced_store_is_a_warning_in_its_own_currency(tmp_path):
-    """flintstones.com.au, 15 Dec (the first organic install): an Australian store whose cart holds the region price
+    """an Australian store, 15 Dec (the first organic install), whose cart holds the region price
     (A$10.83, page A$10.51, 'Prices and availability vary by region'). Radar said 'Adding a product to the cart didn't
     work: unit price in cart was ₹10.83 (expected ₹10.51)' (down). Now: the product was added, the price difference is a
     warning that says why, and every price reads A$."""

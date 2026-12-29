@@ -8,7 +8,7 @@ Modes (to prove Radar catches and heals what it should):
   cart_broken      /cart/add.js returns 500 -> cart (critical) must FAIL -> run verdict DOWN
   cart_price_higher  the cart charges 3% more than the product page, and the store says nothing about it -> the product
                    IS added (that step passes); 'unit price in cart' FAILS on its own step (the shopper pays more)
-  region_price     flintstones.com.au (15 Dec): an Australian store (Shopify.currency AUD, cart.js 'currency': 'AUD'),
+  region_price     an Australian store (15 Dec) (Shopify.currency AUD, cart.js 'currency': 'AUD'),
                    its pages say 'Pricing & availability may vary depending on each location', the cart holds the
                    region price (+3%) -> a WARNING, never a broken cart, and every price Radar writes reads A$, not ₹
   obscure_button   buy button says "Grab it" with no telling attributes -> heuristic cannot match;
@@ -990,7 +990,7 @@ if (!document.cookie.includes('ifp=1')) setTimeout(() => {
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", set_cart=None):
         if self.mode == "region_price" and isinstance(body, str) and ctype.startswith("text/html") and "</body>" in body:
-            # flintstones.com.au (15 Dec): an Australian store, Shopify.currency AUD at rate 1, and a note on its pages
+            # an Australian store (15 Dec), Shopify.currency AUD at rate 1, and a note on its pages
             body = body.replace("</head>", "<script>window.Shopify = window.Shopify || {}; "
                                 "Shopify.currency = {active: 'AUD', rate: '1.0'};</script></head>", 1).replace(
                 "</body>", '<p class="region-note">Pricing &amp; availability may vary depending on each location.</p></body>', 1)
