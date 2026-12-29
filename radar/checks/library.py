@@ -26,6 +26,7 @@ from radar.discovery.shopify_data import (parse_product_data, price_ok, assess_a
                                           rupees, money, set_money_currency, norm_text, prices_in_text)
 from radar.discovery.shopify_admin import MAX_ADMIN_PRODUCTS
 from radar.core.overlays import dismiss_overlays, AgeGate
+from radar.discovery.detect import checkout_destination
 from radar.healing.locator import Healer, QUICK_SEL, LocatorNotFound, OTHER_CARD_FN, not_page
 
 
@@ -4331,7 +4332,7 @@ def _wait_qty(ctx: Ctx, base: str, vid: int, want: int, secs: float = 8) -> int:
     return got
 
 
-def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", strict: bool = False):
+def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", strict: bool = False, hard_checkout: bool = True):
     """Journeys #19-#21 in one session, on the store's own cart PAGE: raise the quantity (the line and the subtotal
     update), open the checkout page (it must render; NEVER filled, nothing typed, no payment), remove the item (the cart
     is empty). The item is put in Radar's own cart by the same request the store's buy button sends (/cart/add.js);
@@ -4366,8 +4367,12 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         _dismiss(ctx)
         found = ctx.sess.evaluate(CART_LINE_JS, [vid, title])
         if not found:       # verdict rule (13 Oct): /cart.js holds the product; a line Radar cannot recognise is not proof
-            raise NotJudged(f"cart page lists the product with a quantity box: no cart line for {title!r} that Radar "
-                            "recognises (the store's cart data does hold it)")
+            # 29 Dec: and no reason to skip the checkout button, the part a sale depends on. The quantity and remove steps are left out, and say so.
+            text = ctx.sess.evaluate("() => document.body ? document.body.innerText : ''") or ""
+            if norm_text(title) not in norm_text(text):
+                raise NotJudged(f"cart page lists the product: {title!r} is not named on the cart page (the store's cart data does hold it)")
+            state["line"] = None
+            return f"cart page names {title!r}; no quantity box Radar recognises, so quantity and remove were not tried"
         ctx.expect("cart page lists the product with a quantity box", f"{title} line", f"line found, qty {found['qty']}", True)
         state["line"] = found
         return (f"cart page line: qty {found['qty']}; + control: {found['plus'] or 'none (quantity box)'}; "
@@ -4400,7 +4405,8 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         ctx.expect("quantity shown on the page", "2", found and found["qty"], bool(found) and str(found["qty"]).strip() == "2")
         ctx.expect("line / subtotal shows 2 × price", rupees(price * 2), shown or "not on page", ok)
         return f"{how}: /cart.js quantity 1 → 2, page shows {shown}"
-    ctx.steps.run("change_quantity", change_qty, soft=soft)
+    if state["line"]:
+        ctx.steps.run("change_quantity", change_qty, soft=soft)
 
     def checkout_opens():
         # Journey 35: a third-party checkout app (GoKwik, Shopflo, Fastrr, Razorpay Magic, Simpl) takes over the cart's
@@ -4410,15 +4416,35 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         if _path(page.url) != _path(base + cart_path):
             _load(ctx, base + cart_path)
             _dismiss(ctx)
+        _store_hosts(ctx, base)                   # read once, here: on the store's own page, before anything is pressed
         apps = _checkout_apps_here(ctx)
         if apps:
-            return _third_party_checkout(ctx, apps, title, app_errors)
-        resp, _ = ctx.sess.goto(base + "/checkout")
-        ctx.sess.settle()
-        status, final = (resp.status if resp else None), page.url
-        ctx.expect("checkout page HTTP status", "< 400", status, status is None or status < 400)
-        ctx.expect("landed on the checkout", "/checkouts/… or /checkout", _path(final),
-                   bool(re.search(r"/checkouts?(/|$)", urlparse(final).path)) or "checkout" in (urlparse(final).hostname or ""))
+            try:
+                return _third_party_checkout(ctx, apps, title, app_errors)
+            except AssertionError as e:
+                # an app's popup is slower and stranger than Shopify's checkout: not seeing it is no proof, but it is not
+                # "works" either (29 Dec: it was a warning inside a passing check)
+                if hard_checkout and "another website" not in str(e):
+                    raise NotJudged(f"the checkout app's first screen: {str(e)[:300]}") from e
+                raise
+        # 29 Dec 2026: press the store's OWN button, like a shopper. Opening /checkout by its address passed even when the
+        # button was dead or sent shoppers to another website (the October 2026 hijacks).
+        pressed = _press_checkout(ctx, base)
+        state["why_not"] = ctx.sess.__dict__.get("_radar_why", "")
+        if not pressed:
+            resp, _ = ctx.sess.goto(base + "/checkout")
+            ctx.sess.settle()
+            _checkout_status(ctx, resp.status if resp else None)
+            kind, where = checkout_destination(page.url, _store_hosts(ctx, base))
+            if kind == "other":
+                ctx.expect("checkout opens on the store's own checkout", "the store's or Shopify's address", f"another website: {where}", False)
+        final = page.url
+        state["final"], state["pressed"] = final, pressed
+        return (f"pressed the store's Checkout button: opened {urlparse(final).hostname}{_path(final)}" if pressed else
+                f"/checkout opened by its address at {_path(final)} (the button itself was not pressed: {state.get('why_not', '')})")
+
+    def checkout_renders():
+        final = state["final"]
         info: dict = {}
         for _ in range(20):                              # checkout is an app: fields first, the order summary seconds later
             page.wait_for_timeout(750)
@@ -4439,7 +4465,12 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         ctx.expect("checkout order summary names the product", title, "named" if norm_text(title) in norm_text(info["text"])
                    else "not found in the checkout page", norm_text(title) in norm_text(info["text"]))
         return f"checkout rendered at {_path(final)} ({info['fields']} fields shown, none filled; nothing submitted)"
-    ctx.steps.run("checkout_opens", checkout_opens, soft=soft)
+    # HARD since 29 Dec: a checkout that answers an error, a dead button or a button to another website means nobody can
+    # buy. It was a warning inside a passing check, so the owner read "works". What the checkout page then shows
+    # (fields, the product's name) stays a warning: it depends on language and layout.
+    ctx.steps.run("checkout_opens", checkout_opens, soft=soft and not hard_checkout)
+    if state.get("final"):
+        ctx.steps.run("checkout_page_shows_order", checkout_renders, soft=True)
 
     def remove():
         _load(ctx, base + cart_path)
@@ -4458,7 +4489,82 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         ctx.expect("cart page no longer lists the product", "gone (or 'cart is empty')",
                    "gone" + (", 'empty' message shown" if EMPTY_CART_RX.search(text) else "") if gone else "still listed", gone)
         return f"pressed {found['remove'][:30]!r}: /cart.js has 0 of it, the cart page no longer lists it"
-    ctx.steps.run("remove_item", remove, soft=soft)
+    if state["line"]:
+        ctx.steps.run("remove_item", remove, soft=soft)
+
+
+def _store_hosts(ctx: Ctx, base: str) -> list[str]:
+    """Every address known to be this store's: the one checked and its .myshopify.com one (Shopify puts it on every page)."""
+    try:
+        shop = ctx.sess.evaluate("() => (window.Shopify && typeof window.Shopify.shop === 'string') ? window.Shopify.shop : ''") or ""
+    except Exception:  # noqa: BLE001  the page is moving
+        shop = ""
+    here = urlparse(ctx.sess.page.url).hostname or ""      # called on the store's own cart page, before anything is pressed
+    ctx.sess.__dict__.setdefault("_radar_hosts", [h for h in dict.fromkeys(
+        [urlparse(base).hostname or "", here, shop if re.fullmatch(r"[a-z0-9-]+\.myshopify\.com", shop) else ""]) if h])
+    return ctx.sess.__dict__["_radar_hosts"]
+
+
+def _checkout_status(ctx: Ctx, status: int | None) -> None:
+    """A refusal is the platform keeping robots out, not a broken checkout: "could not verify" (Shopify's staff, 19 Nov 2026).
+    Never retried another way."""
+    if status in (401, 403, 429, 430, 503):
+        raise NotJudged(f"checkout: Shopify answered HTTP {status} to BugRadar, so the checkout could not be verified")
+    ctx.expect("checkout page HTTP status", "< 400", status, status is None or status < 400)
+
+
+def _press_checkout(ctx: Ctx, base: str) -> bool:
+    """Press the cart page's own Checkout button once and check WHERE it leads. True: it opened this store's checkout (or a
+    known checkout service). False: Radar did not press it (none it recognises, or it is switched off until the shopper
+    ticks a box) and the caller opens /checkout instead. Raises AssertionError for a dead button or another website.
+    Nothing is typed, ticked or submitted beyond this one press."""
+    page = ctx.sess.page
+    hosts = _store_hosts(ctx, base)
+    state = ctx.sess.__dict__
+    try:
+        f = ctx.healer.find(page, "checkout_button")
+    except LocatorNotFound:
+        state["_radar_why"] = "none Radar recognises on the cart page"
+        return False
+    if not f.locator.is_enabled():
+        state["_radar_why"] = "it is switched off, usually until the shopper accepts the terms"
+        return False
+    going: list[str] = []
+    on_req = lambda r: going.append(r.url) if r.is_navigation_request() and r.frame == page.main_frame else None
+    page.on("request", on_req)
+    try:
+        opened = _click_and_find_checkout(ctx, f.locator, base, secs=20.0)
+    except AssertionError:
+        raise
+    except Exception as e:  # noqa: BLE001  covered by a banner, moved away, page gone: BugRadar's press failed, not the button
+        raise NotJudged(f"checkout: BugRadar could not press the Checkout button ({str(e).splitlines()[0][:160]})") from e
+    finally:
+        page.remove_listener("request", on_req)
+    if not opened["kind"]:
+        if going:       # the store was still answering: slow, not dead
+            raise NotJudged(f"checkout: the Checkout button was pressed and {_path(going[-1])} was still loading after 20 s")
+        if ctx.sess.evaluate("() => !!document.querySelector('form input:invalid, input[type=checkbox][name*=\"terms\" i], input[type=checkbox][id*=\"terms\" i], input[type=checkbox][id*=\"agree\" i]')"):
+            state["_radar_why"] = "the store asks the shopper to accept terms first"
+            return False
+        ctx.expect("the Checkout button opens the checkout", "a checkout page", "nothing happened within 20 s of pressing it", False)
+    kind, where = checkout_destination(opened["url"], hosts)
+    if opened["kind"] == "popup":
+        _close_opened(ctx, opened)
+    # only the whole page moving to an unknown website is proof. A window or a panel that appears at that moment can be a chat
+    # or an offer, never an alarm.
+    if kind == "other" and opened["kind"] == "redirect":
+        ctx.expect("the Checkout button opens the store's own checkout", "the store's or Shopify's address",
+                   f"it opens another website: {where}", False)
+    if kind == "sign_in":
+        raise NotJudged("checkout: this store asks shoppers to sign in before checkout, and BugRadar never signs in")
+    if kind == "store_page":
+        raise NotJudged(f"checkout: pressing Checkout led to {where}, not to a checkout")
+    if kind == "maybe_own":
+        raise NotJudged(f"checkout: the Checkout button opened {where}; it has this store's name, but BugRadar can't tell whether it is the store's")
+    if kind == "app" or opened["kind"] != "redirect":
+        raise NotJudged(f"checkout: the Checkout button opened {where}, whose first screen BugRadar does not read")
+    _checkout_status(ctx, opened.get("status"))
+    return True
 
 
 # ---------------- checkout surfaces: Shopify's checkout or a third-party app (journeys #33 + #35) ----------------
@@ -4664,10 +4770,13 @@ def _third_party_checkout(ctx: Ctx, apps: list[str], title: str, app_errors: lis
     except LocatorNotFound as e:        # verdict rule (13 Oct): a button Radar cannot find is not proof there is none
         raise NotJudged(f"checkout button on the cart page: none Radar could find ({str(e)[:160]})") from e
     ctx.expect("checkout button on the cart page", "visible + enabled", f"via {f.method}", f.locator.is_enabled())
+    hosts = _store_hosts(ctx, _base(page.url))
     opened = _click_and_find_checkout(ctx, f.locator, _base(page.url))
     if not opened["kind"]:
         ctx.expect(f"{named} checkout opens from the cart's checkout button", "a popup, iframe or checkout page",
                    "nothing opened within 12 s" + (f"; {'; '.join(dict.fromkeys(app_errors))[:200]}" if app_errors else ""), False)
+    if opened["kind"] == "redirect" and checkout_destination(opened["url"], hosts)[0] == "other":
+        ctx.expect("the Checkout button opens the store's checkout or its checkout app", named, f"it opens another website: {urlparse(opened['url']).hostname}", False)
     third = bool(opened["app"])
     if not third:     # the app did not take over: Shopify's own checkout opened (fine for the shopper)
         ctx.expect("landed on the checkout", "/checkouts/… or /checkout", _path(opened["url"]),

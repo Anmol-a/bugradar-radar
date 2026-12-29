@@ -191,6 +191,15 @@ def plain_reason(key: str, title: str | None, step: str | None, detail: str | No
     if key == "cart.add_to_cart":
         return _sentence("Adding a product to the cart didn't work" + (f": {_cleaned(detail)}" if detail else ""))
     if key == "cart.edit_and_checkout":
+        # 29 Dec: what a shopper meets at the Checkout button, in words (radar/checks/library.py _press_checkout)
+        m = re.search(r"opens another website: ([\w.-]+)", detail)
+        if m:
+            return _sentence(f"Your Checkout button opens another website: {m.group(1)}. Shoppers could be typing card details there")
+        if "nothing happened within" in detail and "Checkout button" in detail:
+            return _sentence("Pressing the Checkout button does nothing")
+        m = re.search(r"checkout page HTTP status: expected < 400, got (\d+)", detail)
+        if m:
+            return _sentence(f"Your checkout doesn't open: it answers with an error (HTTP {m.group(1)})")
         return _sentence("The cart page or the checkout button didn't work" + (f": {_cleaned(detail)}" if detail else ""))
     if key == "search.no_results":
         return _sentence("Searching for a word no store sells didn't show a proper 'no results' page")
@@ -458,9 +467,25 @@ def to_payload(run: dict, run_dir: Path, build: str, ci_url: str | None, extra_m
         "run": {"tool": "radar", "language": "python", "framework": "radar", "device": run.get("device"),
                 "browser": "chromium", "started_at": run.get("started_at"), "finished_at": run.get("finished_at") or None,
                 "ci_url": ci_url, "meta": {**(extra_meta or {}), "radar_run_id": run.get("run_id"), "radar_verdict": run.get("verdict"),
-                                           "median_load_secs": perf.get("median_load_secs"), "notes": (run.get("notes") or [])[:3]}},
+                                           "radar_version": checks_version(), "median_load_secs": perf.get("median_load_secs"), "notes": (run.get("notes") or [])[:3]}},
         "results": results,
     }
+
+
+_VERSION: list[str] = []
+
+
+def checks_version() -> str:
+    """A short fingerprint of the checks themselves (29 Dec). When it differs between the check that found a problem and the
+    one that passes, the dashboard tells the owner that BugRadar changed too, instead of claiming the store was fixed."""
+    if not _VERSION:
+        import hashlib
+        h, root = hashlib.sha256(), Path(__file__).resolve().parent.parent / "radar"
+        for sub in ("checks", "generate", "healing"):
+            for f in sorted((root / sub).rglob("*.py")):
+                h.update(f.name.encode() + f.read_bytes())
+        _VERSION.append(h.hexdigest()[:10])
+    return _VERSION[0]
 
 
 def mark_also_failed(payloads: list[dict]) -> None:

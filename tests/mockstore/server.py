@@ -295,6 +295,14 @@ Modes (to prove Radar catches and heals what it should):
   checkout_big_script  the checkout page carries ~100 kB of inline JSON <script> before the order summary (Shopify's
                    checkout, 12 theme demos, run 38086965951) -> 'order summary names the product' PASSES (it warned on
                    all 24 demo runs while Radar read only the first 40 000 chars of body.textContent)
+  checkout_hijack  (29 Dec) the cart page's Checkout button sends the shopper to another website (localhost/secure-checkout/
+                   instead of the store): a copy of the checkout, as hijacked apps did in October 2026 -> FAILS, names it
+  checkout_dead    the Checkout button does nothing at all -> FAILS after 20 s
+  checkout_terms   the Checkout button does nothing until 'I accept the terms' is ticked -> not pressed twice, /checkout
+                   opened by its address instead; PASSES, says so
+  checkout_refused /checkout answers HTTP 403 (the platform keeps robots out) -> 'could not be verified', never broken
+  checkout_sign_in Checkout leads to /account/login (business stores) -> 'could not be verified'
+  cart_odd_box     the cart line has no quantity box Radar recognises: checkout is still pressed and judged; PASSES
   checkout_broken  GET /checkout answers HTTP 500 -> WARNS (strict: FAILS) at checkout_opens (checkout never filled)
   cart_drawer      the drawer that opens after adding lists every cart line (name, price, quantity box) and a Subtotal,
                    read from /cart.js (journey 18) -> cart.drawer_and_page PASSES: drawer = cart page = /cart.js
@@ -666,6 +674,13 @@ ff.addEventListener('change', () => { const url = ff.action.split('?')[0] + '?' 
     document.getElementById('product-grid').innerHTML = d.getElementById('product-grid').innerHTML; }); });</script>""")
 CARTS: dict[str, list[dict]] = {}
 BUY_NOW_MODES = ("buy_now_ok", "buy_now_dead", "buy_now_error")                                     # journey 33
+# 29 Dec: what the cart page's Checkout button does when it isn't the plain form
+CHECKOUT_FORMS = {
+    "checkout_hijack": """<button type="button" name="checkout" onclick="location.href = 'http://localhost:' + location.port + '/secure-checkout/checkouts/c/1'">Check out</button>""",
+    "checkout_dead": '<button type="button" name="checkout">Check out</button>',
+    "checkout_terms": """<label><input type="checkbox" id="terms-agree"> I accept the terms</label>
+      <button type="button" name="checkout" onclick="if (document.getElementById('terms-agree').checked) location.href = '/checkout'; else alert('Please accept the terms')">Check out</button>""",
+}
 TP_APPS = {"tp_checkout": "gokwik", "tp_checkout_popup": "shopflo", "tp_checkout_blank": "gokwik",   # journey 35
            "tp_checkout_script_404": "gokwik"}
 
@@ -2037,6 +2052,8 @@ document.querySelector('.join').onclick = () => parent.postMessage('kp-joined', 
                                         'placeholder="First name"><h2>Payment</h2><button type="submit" id="checkout-pay-button">'
                                         f'Pay now</button><aside id="summary"><div class="summary-line">{p["title"]} × 1 '
                                         f'{rupees(price)}</div></aside>'))
+        if path == "/secure-checkout/checkouts/c/1":      # checkout_hijack: a copy of the checkout on another website
+            return self._send(200, page("Checkout", '<h2>Contact</h2><input type="email" name="email"><h2>Card number</h2><input name="number">'))
         if path in ("/checkout", "/checkouts/cn/mock"):
             items = CARTS[cid]
             if not items:                          # Shopify sends an empty cart back to the cart page
@@ -2046,6 +2063,13 @@ document.querySelector('.join').onclick = () => parent.postMessage('kp-joined', 
                 return
             if self.mode == "checkout_broken":
                 return self._send(500, page("Checkout error", "<h1>There was a problem with our checkout</h1>"))
+            if self.mode == "checkout_refused":
+                return self._send(403, page("Access denied", "<h1>Verify you are human</h1>"))
+            if self.mode == "checkout_sign_in":
+                self.send_response(302)
+                self.send_header("Location", "/account/login?return_url=%2Fcheckout")
+                self.end_headers()
+                return
             summary = "".join(f'<div class="summary-line">{i["title"]} × {i["quantity"]} {rupees(i["price"] * i["quantity"])}</div>'
                               for i in items)
             return self._send(200, page("Checkout - Mock Store", '<h2>Contact</h2><input type="email" name="email" '
@@ -2079,6 +2103,8 @@ document.querySelector('.join').onclick = () => parent.postMessage('kp-joined', 
                 f'aria-label="Remove {i["title"]}">Remove</a></cart-remove-button></td>'
                 f'<td class="totals"><s>{rupees(i["price"] * i["quantity"])}</s> <span>{rupees(i["price"] * i["quantity"] * 9 // 10)}</span></td></tr></tbody></table>'
                 if self.mode == "cart_dawn_rows" else
+                f'<div class="line"><a href="/products/x">{i["title"]}</a> <b>Qty: {i["quantity"]}</b> {rupees(i["price"])}</div>'
+                if self.mode == "cart_odd_box" else
                 f'<div class="cart-item" data-line="{n}">{i["title"]} x{i["quantity"]} '
                 f'<span class="line-price">{rupees(i["price"] * i["quantity"])}</span>'
                 f'<quantity-input><button type="button" name="minus" aria-label="Decrease quantity for {i["title"]}">−</button>'
@@ -2114,7 +2140,7 @@ document.querySelectorAll('quantity-input').forEach(q => { const inp = q.querySe
                                         + (f'<button type="button" name="checkout" class="{TP_APPS[self.mode]}-checkout-btn" '
                                            f'data-items="{" | ".join(i["title"] + " × " + str(i["quantity"]) for i in items)}">Check out</button>'
                                            f'<script src="/static/{TP_APPS[self.mode]}-checkout.js"></script>' if self.mode in TP_APPS else
-                                           '<form action="/checkout" method="post"><button type="submit" name="checkout">Check out</button></form>')
+                                           CHECKOUT_FORMS.get(self.mode, '<form action="/checkout" method="post"><button type="submit" name="checkout">Check out</button></form>'))
                                         + js),
                               set_cart=new)
         if path == "/search/suggest.json":
@@ -2705,6 +2731,12 @@ async function addToCart(id){ const r = await fetch('/cart/add.js',{method:'POST
             CARTS[cid].append({"id": vid, "variant_id": vid, "product_id": p["id"], "handle": p["handle"],
                                "title": p["title"], "product_title": p["title"], "price": price, "quantity": 1})
             return self._json(CARTS[cid][-1], set_cart=new)
+        if u.path == "/checkout":                   # the cart page's form: Shopify answers with the checkout's own address
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(302)
+            self.send_header("Location", "/checkout")
+            self.end_headers()
+            return
         return self._send(404, "not found")
 
 

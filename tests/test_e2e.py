@@ -1892,10 +1892,10 @@ def test_cart_page_quantity_checkout_and_remove_work_on_a_healthy_store(tmp_path
     assert c.verdict == "pass" and all(s.status == "pass" for s in st.values()), [(s.name, s.status, s.error) for s in st.values()]
     assert "pressed +" in st["change_quantity"].detail and "1 → 2" in st["change_quantity"].detail
     assert "₹2,598.00" in st["change_quantity"].detail                         # 2 × ₹1,299 vase
-    assert "none filled" in st["checkout_opens"].detail and "/checkout" in st["checkout_opens"].detail
+    assert "none filled" in st["checkout_page_shows_order"].detail and "/checkout" in st["checkout_opens"].detail
     # the summary renders 2.5 s after the checkout page (like Shopify's checkout app); the remove link sits beside
     # <quantity-input>, whose box carries the variant id (Dawn): both missed on the 12 theme demos, run 38083178824
-    assert all(c["ok"] for c in st["checkout_opens"].checks), st["checkout_opens"].checks
+    assert all(c["ok"] for c in st["checkout_page_shows_order"].checks), st["checkout_page_shows_order"].checks
     assert "no longer lists it" in st["remove_item"].detail
     assert run.verdict == "healthy"
 
@@ -1903,7 +1903,6 @@ def test_cart_page_quantity_checkout_and_remove_work_on_a_healthy_store(tmp_path
 @pytest.mark.parametrize("mode,step,words", [
     ("cart_qty_broken", "change_quantity", "cart quantity after pressing +: expected 2"),
     ("cart_remove_broken", "remove_item", "cart quantity of this product after remove: expected 0"),
-    ("checkout_broken", "checkout_opens", "checkout page HTTP status: expected < 400, got 500"),
 ])
 def test_broken_cart_page_or_checkout_warns_now_and_fails_when_strict(tmp_path, mode, step, words):
     c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
@@ -2599,7 +2598,7 @@ def test_checkout_summary_is_read_past_a_big_inline_script(tmp_path):
     body.textContent cut at 40 000 chars, so 'order summary names the product' warned on all 24 theme-demo runs
     (run 38086965951). Script/style text is skipped now and the summary is found."""
     c = _case(_cart_edit_only("checkout_big_script", tmp_path), "cart.edit_and_checkout")
-    st = _steps(c)["checkout_opens"]
+    st = _steps(c)["checkout_page_shows_order"]
     assert st.status == "pass" and all(ch["ok"] for ch in st.checks), (st.status, st.error, st.checks)
 
 
@@ -3113,15 +3112,13 @@ def test_third_party_checkout_app_is_named_and_its_first_screen_renders(tmp_path
     ("tp_checkout_script_404", "GoKwik checkout opens from the cart's checkout button: expected a popup, iframe or checkout "
                                "page, got nothing opened within 12 s; GoKwik file"),
 ])
-def test_broken_third_party_checkout_warns_now_and_fails_when_strict(tmp_path, mode, words):
+def test_third_party_checkout_that_did_not_show_is_not_tested_never_works(tmp_path, mode, words):
+    """29 Dec: it was a warning inside a PASS, so the owner read "works". Not proof of a break either: "couldn't test"."""
     c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
     st = _steps(c)["checkout_opens"]
-    assert c.verdict == "pass" and st.status == "warn" and words in st.error, (c.verdict, st.status, st.error)
+    assert c.verdict == "blocked" and st.status == "skip" and words[:120] in st.error, (c.verdict, st.status, st.error)
     if mode == "tp_checkout_script_404":
         assert "answered HTTP 404" in st.error, st.error
-    strict = _case(_cart_edit_only(mode, tmp_path / "strict", strict=True), "cart.edit_and_checkout")
-    assert strict.verdict == "confirmed_fail" and strict.attempts[-1].failed_step == "checkout_opens", \
-        (strict.verdict, strict.attempts[-1].error)
 
 
 def test_product_with_an_open_incident_is_retested_every_run_until_it_passes(tmp_path):
@@ -3529,3 +3526,48 @@ def test_a_cookie_wall_with_only_accept_is_set_aside_never_accepted(tmp_path):
     assert not any("clicked 'Accept'" in k["actual"] for k in closed)
     assert not [c for c in run.cases if c.verdict == "confirmed_fail"], \
         [(c.case_id, c.attempts[-1].error) for c in run.cases if c.verdict == "confirmed_fail"]
+
+
+# ---------------- 29 Dec 2026: the store's own Checkout button is pressed, and where it leads is checked ----------------
+
+def _why(c):
+    a = c.attempts[-1]
+    return f"{c.verdict} | {a.failed_step} | {a.error} | {[(s.name, s.status, (s.detail or s.error)) for s in a.steps]}"
+
+
+def test_checkout_button_is_pressed_and_opens_the_stores_own_checkout(tmp_path):
+    c = _case(_cart_edit_only("healthy", tmp_path), "cart.edit_and_checkout")
+    st = _steps(c)
+    assert c.verdict == "pass" and "pressed the store's Checkout button: opened 127.0.0.1/checkout" in st["checkout_opens"].detail, _why(c)
+    assert st["checkout_page_shows_order"].status == "pass" and "none filled; nothing submitted" in st["checkout_page_shows_order"].detail, _why(c)
+
+
+@pytest.mark.parametrize("mode,words", [
+    ("checkout_hijack", "it opens another website: localhost"),
+    ("checkout_dead", "nothing happened within 20 s of pressing it"),
+    ("checkout_broken", "checkout page HTTP status: expected < 400, got 500"),
+])
+def test_a_checkout_nobody_can_use_fails(tmp_path, mode, words):
+    """Before 29 Dec all three were a PASS for the store owner (the last one a warning inside it)."""
+    c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
+    assert c.verdict == "confirmed_fail" and c.attempts[-1].failed_step == "checkout_opens" and words in c.attempts[-1].error, _why(c)
+    assert len(c.attempts) >= 2, "a failure is confirmed on a second try before anyone is told"
+
+
+@pytest.mark.parametrize("mode,words", [
+    ("checkout_refused", "could not be verified"),
+    ("checkout_sign_in", "sign in before checkout"),
+])
+def test_a_checkout_we_may_not_see_is_not_tested_never_broken(tmp_path, mode, words):
+    c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
+    assert c.verdict == "blocked" and words in c.attempts[-1].error, _why(c)
+
+
+@pytest.mark.parametrize("mode,step,words", [
+    ("checkout_terms", "checkout_opens", "accept terms first"),
+    ("cart_odd_box", "cart_page_line", "quantity and remove were not tried"),
+])
+def test_odd_but_working_stores_pass_and_say_what_was_left_out(tmp_path, mode, step, words):
+    c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
+    assert c.verdict == "pass" and words in _steps(c)[step].detail, _why(c)
+    assert "opens" in _steps(c)["checkout_opens"].detail or "opened" in _steps(c)["checkout_opens"].detail, _why(c)
