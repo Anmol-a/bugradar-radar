@@ -594,3 +594,65 @@ def test_a_slot_without_the_turn_claims_no_monitor_but_still_serves_free_scans(t
         holder.release(ran=False)
     monkeypatch.setattr("radar.runner.executor.scan_devices", lambda url, settings, devices: [])
     assert w.run_once(q, Settings(), "box-2", upload=False, log=lambda *_: None)["id"] == "m1"
+
+
+# ---- the live list of a store's own check (29 Dec) ------------------------------------------------------------------
+def _live_events(p, devices=("desktop", "mobile")):
+    from types import SimpleNamespace as N
+    cases = [N(id="journey.shopper", title="A shopper's path"), N(id="smoke.home_health", title="Homepage")]
+    for dev in devices:
+        p("start", {"site_id": "x", "run_id": "r", "llm": {}, "device": dev})
+        p("discovered", {"sitemap": N(platform="shopify", theme="Dawn", products=[1], collections=[1], home_title="S")})
+        p("suites", {"suites": [N(cases=cases)]})
+        for c in cases:
+            p("attempt", {"case": c, "attempt": N(ok=True, steps=[])})
+        p("done", {"run": N(cases=[N(case_id=c.id, verdict="pass") for c in cases])})
+
+
+def test_the_live_list_keeps_both_browsers():
+    sent = []
+    p = w.MonitorProgress(lambda st: sent.append(json.loads(json.dumps(st))), log=lambda *_: None)
+    _live_events(p)
+    first = next(x for x in sent if x["devices"].get("desktop"))
+    assert first["device"] == "desktop" and [c["state"] for c in first["devices"]["desktop"]] == ["running", "waiting"]
+    last = sent[-1]
+    assert last["device"] == "mobile" and last["stage"] == "finishing"
+    assert all(c["state"] == "passed" for d in ("desktop", "mobile") for c in last["devices"][d])
+    assert set(last["devices"]["desktop"][0]) == {"key", "name", "state"}      # nothing about the store itself
+
+
+def test_a_live_list_that_cant_be_saved_goes_quiet_and_never_stops_the_check():
+    tries, said = [], []
+    def down(_):
+        tries.append(1)
+        raise OSError("https://store.example is down")
+    _live_events(w.MonitorProgress(down, log=said.append))
+    assert len(tries) == 2 and "store.example" not in " ".join(said)
+    p = w.MonitorProgress(lambda st: None, log=said.append)
+    p("start", {"device": "desktop"})
+    p("suites", {"wrong": 1})                     # an event it doesn't understand
+    p("attempt", None)
+
+
+def test_a_store_check_writes_its_live_list_and_an_old_dashboard_changes_nothing(monkeypatch, tmp_path):
+    seen = {}
+    def fake_scan(url, s, devices, profile=None, progress=None):
+        seen["progress"] = progress
+        if progress:
+            _live_events(progress)
+        return []
+    monkeypatch.setattr("radar.runner.executor.scan_devices", fake_scan)
+    monkeypatch.setattr(w, "public_url", lambda u: True)
+    class Live(FakeQueue):
+        def __init__(self, rows):
+            super().__init__(rows)
+            self.live = []
+        def monitor_progress(self, mid, p):
+            self.live.append((mid, p["device"]))
+    base = __import__("dataclasses").replace(w.load_settings(), data_dir=tmp_path)
+    q = Live([{"id": "m1", "url": "https://s.example", "devices": ["desktop", "mobile"], "plan": "free"}])
+    w.run_once(q, base, "t", upload=False, log=lambda *_: None)
+    assert q.live and {m for m, _ in q.live} == {"m1"} and q.finished
+    q = FakeQueue([{"id": "m2", "url": "https://s.example", "devices": ["desktop"], "plan": "free"}])
+    w.run_once(q, base, "t", upload=False, log=lambda *_: None)
+    assert seen["progress"] is None and q.finished
