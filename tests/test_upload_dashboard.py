@@ -3,6 +3,7 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from tools import upload_dashboard as up
 
@@ -442,3 +443,27 @@ def test_checkout_failures_read_like_a_shopper_would_say_them():
         "Pressing the Checkout button does nothing."
     assert why("checkout page HTTP status: expected < 400, got 500") == "Your checkout doesn't open: it answers with an error (HTTP 500)."
     assert len(checks_version()) == 10 and checks_version() == checks_version()
+
+
+def _cart_run(detail, status="pass"):
+    return {"base_url": "https://store.example", "device": "desktop", "started_at": "2026-12-30T06:00:00Z", "verdict": "healthy",
+            "cases": [{"case_id": "cart.edit_and_checkout", "title": "Cart", "verdict": "pass",
+                       "attempts": [{"steps": [{"name": "load_cart", "status": "pass"}, {"name": "checkout_opens", "status": status, "detail": detail}]}]}]}
+
+
+def test_upload_says_how_the_checkout_was_reached(tmp_path):
+    """30 Dec 2026: a pass did not say whether the store's own button was pressed or /checkout was opened by its address."""
+    how = lambda d, st="pass": up.to_payload(_cart_run(d, st), tmp_path, "", None)["run"]["meta"]["checkout"]       # noqa: E731
+    assert how("pressed the store's Checkout button: opened store.example/checkouts/cn/SECRET-TOKEN") == "pressed"
+    assert how("/checkout opened by its address at /checkouts/cn/SECRET (the button itself was not pressed: it is switched off, "
+               "usually until the shopper accepts the terms)") == "by address: it is switched off, usually until the shopper accepts the terms"
+    assert how("/checkout opened by its address at /checkout (the button itself was not pressed: )") == "by address: no reason given"
+    assert how("GoKwik checkout opened (popup, pay.example): a phone box; nothing typed") == "app"
+    assert how("", "fail") is None                                                              # a broken checkout has its own reason
+    assert up.to_payload({**_cart_run("x"), "cases": []}, tmp_path, "", None)["run"]["meta"]["checkout"] is None
+
+
+def test_the_robot_still_writes_the_words_checkout_how_reads():
+    """checkout_how reads the step's own sentence: when library.py changes those words, this fails first."""
+    src = (Path(up.__file__).parent.parent / "radar" / "checks" / "library.py").read_text()
+    assert "pressed the store's Checkout button: opened" in src and "the button itself was not pressed: " in src

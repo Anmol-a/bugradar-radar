@@ -371,6 +371,24 @@ def steps_of(case: dict) -> list[dict] | None:
     return steps[-8:] or None
 
 
+def checkout_how(run: dict) -> str | None:
+    """How the cart check reached the checkout, for BugRadar's own records (30 Dec 2026): "pressed" (the store's own
+    Checkout button), "by address: <why the button was not pressed>", or "app" (a checkout app's own first screen). A pass
+    alone does not say whether the button was really pressed. None when the check did not get that far. Never an address:
+    a checkout address carries the cart's own token."""
+    for c in run.get("cases") or []:
+        if c.get("case_id") != "cart.edit_and_checkout":
+            continue
+        for st in ((c.get("attempts") or [{}])[-1].get("steps") or []):
+            if st.get("name") == "checkout_opens" and st.get("status") in ("pass", "warn"):
+                d = str(st.get("detail") or "")
+                if d.startswith("pressed the store's Checkout button"):
+                    return "pressed"
+                m = re.search(r"the button itself was not pressed: ([^()]{0,100})", d)
+                return f"by address: {m.group(1).strip() or 'no reason given'}" if m else "app" if d else None
+    return None
+
+
 def reason_of(case: dict) -> str | None:
     """One plain sentence on why a check did not pass, for the store owner. Built from the robot's own evidence (the
     failed step's error) by plain_reason; the LLM triage never reaches it (see error_of)."""
@@ -467,7 +485,7 @@ def to_payload(run: dict, run_dir: Path, build: str, ci_url: str | None, extra_m
         "run": {"tool": "radar", "language": "python", "framework": "radar", "device": run.get("device"),
                 "browser": "chromium", "started_at": run.get("started_at"), "finished_at": run.get("finished_at") or None,
                 "ci_url": ci_url, "meta": {**(extra_meta or {}), "radar_run_id": run.get("run_id"), "radar_verdict": run.get("verdict"),
-                                           "radar_version": checks_version(), "median_load_secs": perf.get("median_load_secs"), "notes": (run.get("notes") or [])[:3]}},
+                                           "radar_version": checks_version(), "checkout": checkout_how(run), "median_load_secs": perf.get("median_load_secs"), "notes": (run.get("notes") or [])[:3]}},
         "results": results,
     }
 
