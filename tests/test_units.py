@@ -96,7 +96,7 @@ def test_builder_generates_all_suites():
     assert cart.params["variant_id"] == 2 and cart.severity == "critical"
     edit = next(s for s in suites if s.id == "cart").cases[1]       # journeys #19-#21: warnings until a bench measures them
     assert edit.check == "cart_edit" and edit.params["variant_id"] == 2 and edit.params["strict"] is False
-    assert edit.severity == "major"
+    assert edit.severity == "critical"
     search = next(s for s in suites if s.id == "search").cases[0]
     assert "q=vase" in search.params["url"]
     assert all(c.id.startswith(s.id + ".") for s in suites for c in s.cases)   # stable ids
@@ -1578,3 +1578,22 @@ def test_prices_are_written_in_the_stores_own_currency():
         assert money(None) == "None"
     finally:
         set_money_currency("")
+
+
+def test_checkout_destination_knows_the_store_shopify_and_a_copy():
+    """29 Dec 2026: the word 'checkout' in an address used to be enough. A hijacked button leads to exactly such an address."""
+    from radar.discovery.detect import checkout_destination as d
+    mine = ["www.brand.com", "brand.myshopify.com"]
+    for url, want in [
+        ("https://www.brand.com/checkouts/cn/abc", "shopify"), ("https://brand.com/checkout", "shopify"),
+        ("https://checkout.brand.com/x", "shopify"), ("https://brand.myshopify.com/checkouts/1", "shopify"),
+        ("https://shop.app/checkout/1", "shopify"), ("https://checkout.shopify.com/1/checkouts/2", "shopify"),
+        ("https://secure-checkout-brand.com/checkouts/cn/1", "other"), ("https://checkout.evil.example/checkouts/1", "other"),
+        ("https://brand.com.evil.io/checkouts/1", "other"), ("https://other.myshopify.com/checkouts/1", "other"),
+        ("https://evilshopify.com/checkouts/1", "other"), ("https://evil.example/gokwik/checkout", "other"), ("", "other"),
+        ("https://brand.shop/checkouts/1", "maybe_own"), ("https://www.brand.com/account/login?x", "sign_in"),
+        ("https://shopify.com/123/account", "sign_in"), ("https://www.brand.com/cart", "store_page"),
+        ("https://pdp.gokwik.co/x", "app"), ("https://cashier.boldcommerce.com/x", "app"),
+    ]:
+        assert d(url, mine)[0] == want, (url, d(url, mine))
+    assert d("https://a.co.in/checkouts/1", ["b.co.in"])[0] == "other" and d("https://mystore.in/checkouts/1", ["mystore.in"])[0] == "shopify"

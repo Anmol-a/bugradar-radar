@@ -221,8 +221,8 @@ def build_suites(sm: SiteMap, s: Settings) -> list[Suite]:
             "Click add to cart, /cart.js contains the variant, checkout button visible (never clicked)"),
             TestCase("cart.edit_and_checkout", "cart", "Cart page: change quantity, checkout opens, remove item", "cart_edit",
                      {"url": f"{buyable.url}?variant={buyable.variant_id}", "variant_id": buyable.variant_id,
-                      "cart_path": sm.cart_path, "strict": False}, "major",
-                     "Quantity + updates line and subtotal; checkout page renders (never filled); remove empties the cart")]))
+                      "cart_path": sm.cart_path, "strict": False}, "critical",       # 29 Dec: a dead checkout is the worst thing there is
+                     "Quantity + updates line and subtotal; the Checkout button opens this store's checkout (never filled); remove empties the cart")]))
         if sm.collections:      # journey 23: one price everywhere the shopper sees it
             next(x for x in suites if x.id == "cart").cases.append(TestCase(
                 "cart.price_consistency", "cart", "Same price on the collection card, the product page and the cart line",

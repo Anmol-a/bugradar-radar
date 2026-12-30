@@ -429,3 +429,16 @@ def test_mark_also_failed_keeps_stores_apart_and_single_runs_plain():
     solo = _p("desktop", ("smoke.nav_links", "failed"))
     mark_also_failed([solo])
     assert "also_failed_on" not in solo["results"][0]
+
+
+def test_checkout_failures_read_like_a_shopper_would_say_them():
+    from tools.upload_dashboard import reason_of, checks_version
+    def why(err):
+        return reason_of({"case_id": "cart.edit_and_checkout", "title": "Cart page", "verdict": "confirmed_fail",
+                          "attempts": [{"ok": False, "failed_step": "checkout_opens", "error": err, "steps": []}]})
+    assert why("the Checkout button opens the store's own checkout: expected the store's or Shopify's address, got it opens another website: secure-pay.example") == \
+        "Your Checkout button opens another website: secure-pay.example. Shoppers could be typing card details there."
+    assert why("the Checkout button opens the checkout: expected a checkout page, got nothing happened within 20 s of pressing it") == \
+        "Pressing the Checkout button does nothing."
+    assert why("checkout page HTTP status: expected < 400, got 500") == "Your checkout doesn't open: it answers with an error (HTTP 500)."
+    assert len(checks_version()) == 10 and checks_version() == checks_version()
