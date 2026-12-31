@@ -83,18 +83,18 @@ class SupabaseQueue:
         if not service_key and not upload_key:
             raise ValueError("a service key or an upload key is needed")
 
-    def _by_key(self, fn: str, body: dict):
+    def _by_key(self, fn: str, body: dict, timeout: int | None = None):
         """The *_by_key form when only the upload key is held."""
         if self.upload_key:
-            return self._rpc(fn + "_by_key", {"brk": self.upload_key, **body})
-        return self._rpc(fn, body)
+            return self._rpc(fn + "_by_key", {"brk": self.upload_key, **body}, timeout)
+        return self._rpc(fn, body, timeout)
 
-    def _rpc(self, fn: str, body: dict):
+    def _rpc(self, fn: str, body: dict, timeout: int | None = None):
         req = urllib.request.Request(
             f"{self.url}/rest/v1/rpc/{fn}", data=json.dumps(body).encode(), method="POST",
             headers={"apikey": self.key, "Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                      "Prefer": "return=representation"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
             raw = r.read()
         return json.loads(raw) if raw.strip() else None
 
@@ -119,6 +119,9 @@ class SupabaseQueue:
 
     def scan_progress(self, scan_id: str, progress: dict) -> None:
         self._by_key("scan_progress", {"scan_id": scan_id, "progress": progress})
+
+    def monitor_progress(self, monitor_id: str, progress: dict) -> None:
+        self._by_key("monitor_progress", {"monitor_id": monitor_id, "progress": progress}, timeout=6)   # a view only
 
     def finish_scan(self, scan_id: str, verdict: str, score: int | None, summary: dict,
                     run_id: str | None, project_id: str | None, note: str, failed: bool = False) -> None:
@@ -201,7 +204,7 @@ def recheck_state(monitor: dict, now: datetime | None = None) -> tuple[bool, int
     return True, int(monitor.get("rechecks") or 0), max(1, round(mins))
 
 
-def run_monitor(monitor: dict, base: Settings, upload: bool = True, log=print) -> tuple[str, str]:
+def run_monitor(monitor: dict, base: Settings, upload: bool = True, log=print, progress=None) -> tuple[str, str]:
     """Scan one monitor on its devices, upload, return (status, note). Never raises: a crash is status 'error'.
     A store that didn't load is not uploaded until a second look (status RECHECK, see above)."""
     from radar.runner.executor import scan_devices
@@ -217,7 +220,8 @@ def run_monitor(monitor: dict, base: Settings, upload: bool = True, log=print) -
     try_again = second_look and rechecks < MAX_RECHECKS
     t0 = time.time()
     try:
-        results = scan_devices(url, s, devices, **({"profile": profile} if profile else {}))   # Pro: everything
+        results = scan_devices(url, s, devices, **({"profile": profile} if profile else {}),      # Pro: everything
+                               **({"progress": progress} if progress else {}))
     except Exception as e:  # noqa: BLE001
         log(f"  {url}: Radar crashed: {e}")
         traceback.print_exc()
@@ -396,6 +400,42 @@ class ScanProgress:
             self._push()
 
 
+class MonitorProgress(ScanProgress):
+    """The same live list for a store's own check (29 Dec): the owner who just installed the app watches it. One JSON on the
+    monitor row, both browsers in it:
+        {"device": "mobile", "stage": ..., "devices": {"desktop": [{"key", "name", "state"}], "mobile": [...]}}
+    It is only a view: two failed writes in a row (an older dashboard, a slow network) and it goes quiet for the rest of the
+    check, so it can never slow a check down or stop it."""
+
+    GIVE_UP = 2
+
+    def __init__(self, send, log=print):
+        super().__init__(send, log)
+        self.device, self.devices, self.misses = None, {}, 0
+
+    def _push(self):
+        if self.misses >= self.GIVE_UP or self.device is None:
+            return
+        self.devices[self.device] = self.state["checks"]
+        try:
+            self.send({"device": self.device, "stage": self.state["stage"],
+                       "devices": {d: [dict(c) for c in cs] for d, cs in self.devices.items()}})
+            self.misses = 0
+        except Exception as e:  # noqa: BLE001
+            self.misses += 1
+            self.log(f"  live list not saved: {type(e).__name__}" + ("; not trying again" if self.misses >= self.GIVE_UP else ""))
+
+    def __call__(self, event: str, d: dict) -> None:
+        try:
+            if event == "start":
+                self.device = d["device"]
+                self.state = {"stage": "opening", "store": {}, "checks": []}
+            super().__call__(event, d)
+        except Exception as e:  # noqa: BLE001  a check is never lost to its live list
+            self.misses = self.GIVE_UP
+            self.log(f"  live list stopped: {type(e).__name__}")
+
+
 HOME_SHOT = "homepage.jpg"
 
 
@@ -568,8 +608,9 @@ def _run_claimed(queue: Queue, m: dict, base: Settings, worker: str, upload: boo
             # password page then says "couldn't read the saved password" (never "give us the password")
             m["store_password_unread"] = True
             log(f"  {m['url']}: couldn't read the store password ({type(e).__name__}); testing without it")
+    live = MonitorProgress(lambda p: queue.monitor_progress(m["id"], p), log) if hasattr(queue, "monitor_progress") and m.get("id") else None
     try:
-        status, note = run_monitor(m, base, upload=upload, log=log)
+        status, note = run_monitor(m, base, upload=upload, log=log, **({"progress": live} if live else {}))
     finally:
         m.pop("store_password", None)          # the row is returned to the caller: the password doesn't travel on
     queue.finish(m["id"], status, note)
