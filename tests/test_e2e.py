@@ -3545,6 +3545,8 @@ def test_checkout_button_is_pressed_and_opens_the_stores_own_checkout(tmp_path):
 @pytest.mark.parametrize("mode,words", [
     ("checkout_hijack", "it opens another website: localhost"),
     ("checkout_dead", "nothing happened within 20 s of pressing it"),
+    ("checkout_dead_newsletter", "nothing happened within 20 s of pressing it"),     # 31 Dec: the footer's required box excused it
+    ("checkout_dead_noise", "nothing happened within 20 s of pressing it"),
     ("checkout_broken", "checkout page HTTP status: expected < 400, got 500"),
 ])
 def test_a_checkout_nobody_can_use_fails(tmp_path, mode, words):
@@ -3561,6 +3563,35 @@ def test_a_checkout_nobody_can_use_fails(tmp_path, mode, words):
 def test_a_checkout_we_may_not_see_is_not_tested_never_broken(tmp_path, mode, words):
     c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
     assert c.verdict == "blocked" and words in c.attempts[-1].error, _why(c)
+
+
+def test_a_cart_that_was_never_reached_is_not_tested_never_passed(tmp_path):
+    """31 Dec 2026, a real store: the item did not get into Radar's cart, the case ended there and said 'works'."""
+    c = _case(_cart_edit_only("cart_broken", tmp_path), "cart.edit_and_checkout")
+    assert c.verdict == "blocked" and "so they were not tested" in c.attempts[-1].error, _why(c)
+
+
+def test_a_payment_panel_on_the_cart_page_is_the_stores_checkout(tmp_path):
+    """31 Dec 2026, a real store: its app draws the payment panel into the cart page. No new page, no frame: Radar saw nothing."""
+    c = _case(_cart_edit_only("checkout_panel", tmp_path), "cart.edit_and_checkout")
+    d = _steps(c)["checkout_opens"].detail
+    assert c.verdict == "pass" and "a payment panel opened on the cart page itself" in d and "Choose how to pay" in d, _why(c)
+    assert "nothing chosen, typed or paid" in d and "checkout_page_shows_order" not in _steps(c), _why(c)
+    assert _steps(c)["remove_item"].status == "pass", _why(c)
+
+
+@pytest.mark.parametrize("mode,words", [
+    ("checkout_minimum", "the store answered with a message: Minimum order not met for delivery"),
+    ("checkout_alert", "the store answered with a message: Select a delivery date and time first"),
+    ("checkout_inline", "the store answered with a message: Bitte zuerst einen Liefertag nennen"),
+    ("checkout_panel_closed", "a window opened on the cart page that Radar does not read: no words"),
+])
+def test_a_store_that_answers_the_press_has_no_dead_button(tmp_path, mode, words):
+    """31 Dec 2026, a real store: minimum order $55, then a pop-up asking for a delivery date. The button works; /checkout is
+    then opened by its address, and the run says so."""
+    c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
+    d = _steps(c)["checkout_opens"].detail
+    assert c.verdict == "pass" and "the button was pressed but did not lead there: " + words in d, _why(c)
 
 
 @pytest.mark.parametrize("mode,step,words", [

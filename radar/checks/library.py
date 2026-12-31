@@ -4356,10 +4356,15 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         q = _wait_qty(ctx, base, vid, 1, 5)
         ctx.expect("cart quantity of this product", 1, q)
         return f"{p['title']!r} ×1 in Radar's own cart"
+    def not_reached(why):       # 31 Dec 2026, a real store: these two ended the case early and it PASSED with the checkout never tried
+        def say():
+            raise NotJudged(f"cart page and checkout: {why}, so they were not tested")
+        ctx.steps.run("checkout_opens", say)
+
     # soft like the rest: a cart that cannot take the item at all is cart.add_to_cart's (critical) finding, not a second
     # incident from this case (mock cart_broken: one incident for the journey, one for add_to_cart)
     if ctx.steps.run("item_in_cart", put_in_cart, soft=soft) is None:
-        return
+        return not_reached("BugRadar could not put the product in its own cart")
     title, price = state["p"]["title"], int(state["v"]["price"])
 
     def open_cart():
@@ -4378,7 +4383,7 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         return (f"cart page line: qty {found['qty']}; + control: {found['plus'] or 'none (quantity box)'}; "
                 f"remove control: {found['remove'] or 'none found'}")
     if ctx.steps.run("cart_page_line", open_cart, soft=soft) is None:
-        return
+        return not_reached("the cart page could not be read")
 
     def change_qty():
         line = state["line"]
@@ -4431,6 +4436,9 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         # button was dead or sent shoppers to another website (the October 2026 hijacks).
         pressed = _press_checkout(ctx, base)
         state["why_not"] = ctx.sess.__dict__.get("_radar_why", "")
+        if pressed == "panel":      # what this store's shopper gets; Shopify's own checkout page is not part of it
+            return ("pressed the store's Checkout button: a payment panel opened on the cart page itself "
+                    f"({re.sub(r'[()]', '', ctx.sess.__dict__.get('_radar_panel', ''))[:80].strip()}); nothing chosen, typed or paid")
         if not pressed:
             resp, _ = ctx.sess.goto(base + "/checkout")
             ctx.sess.settle()
@@ -4441,6 +4449,8 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
         final = page.url
         state["final"], state["pressed"] = final, pressed
         return (f"pressed the store's Checkout button: opened {urlparse(final).hostname}{_path(final)}" if pressed else
+                f"/checkout opened by its address at {_path(final)} (the button was pressed but did not lead there: {state['why_not']})"
+                if ctx.sess.__dict__.get("_radar_answered") else
                 f"/checkout opened by its address at {_path(final)} (the button itself was not pressed: {state.get('why_not', '')})")
 
     def checkout_renders():
@@ -4518,14 +4528,69 @@ def _checkout_status(ctx: Ctx, status: int | None) -> None:
     ctx.expect("checkout page HTTP status", "< 400", status, status is None or status < 400)
 
 
-def _press_checkout(ctx: Ctx, base: str) -> bool:
+# What a store can answer when its Checkout button is pressed, without going anywhere (31 Dec 2026, two real stores): a payment
+# panel drawn into the cart page itself, a window with a message ("minimum order $55"), a line of text next to the button.
+# Started just before the press, looks every 250 ms (a message may be gone after 3 s), remembers the strongest answer.
+# A layer is anything on top of the page that was not there before the press. elementFromPoint sees through frames and shadow roots.
+PRESS_WATCH_JS = r"""(btn) => {
+  const ASK = /minimum|at least|\bterms\b|\baccept\b|\bagree\b|required|please (select|choose|enter|add|accept|agree|tick|check|fill|pick)|(select|choose|pick) (a|an|your|the) |delivery (date|slot|time)|unavailable|not available|out of stock|sold out|cannot|can.t |could not|couldn.t|\berror\b|try again|went wrong/i;
+  const PAY = /\bpay\b|place (the |your |my )?order|(complete|confirm) (the |your |my )?(order|purchase)|(continue|proceed) to (pay|ship|deliver|check)/i;
+  const FIELD = /phone|mobile|pin ?code|postal|post ?code|zip|address/i;
+  const NEWS = /subscribe|newsletter|sign up|% off|join (us|our|the)|spin|win a/i;
+  const BUSY = /^(loading|please wait|processing|redirecting|updating|adding)\b/i;
+  const clean = t => (t || '').replace(/\s+/g, ' ').trim();
+  const up = e => e.parentElement || (e.getRootNode() instanceof ShadowRoot ? e.getRootNode().host : null);
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity > 0.05; };
+  const deep = (root, sel, out = []) => { for (const e of root.querySelectorAll('*')) { if (e.matches(sel)) out.push(e); if (e.shadowRoot) deep(e.shadowRoot, sel, out); } return out; };
+  const text = e => { let t = e.innerText || ''; for (const x of [e, ...e.querySelectorAll('*')]) if (x.shadowRoot) for (const c of x.shadowRoot.children) if (!/^(STYLE|SCRIPT|LINK)$/.test(c.tagName)) t += '\n' + text(c); return t; };
+  const at = (x, y) => { let e = document.elementFromPoint(x, y); while (e && e.shadowRoot) { const i = e.shadowRoot.elementFromPoint(x, y); if (!i || i === e) break; e = i; } return e; };
+  const layer = (e, x, y) => { let top = null;
+    for (let n = e; n && n !== document.body && n !== document.documentElement; n = up(n)) { const s = getComputedStyle(n), r = n.getBoundingClientRect();
+      if (s.position === 'fixed' || (s.position === 'absolute' && +s.zIndex > 0) || n.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) top = n;
+      else if (n === e && (x < r.left || x > r.right || y < r.top || y > r.bottom)) top = n; }      // painted outside its own box: a closed shadow root
+    return top; };
+  const N = 10, pts = []; for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) pts.push([(i + .5) * innerWidth / N, (j + .5) * innerHeight / N]);
+  const look = () => { const m = new Map(); for (const [x, y] of pts) { const e = at(x, y), l = e && layer(e, x, y); if (l) m.set(l, (m.get(l) || 0) + 1); } return m; };
+  const lines = () => { const out = new Map(), w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (w.nextNode() && out.size < 4000) { const p = w.currentNode.parentElement, t = clean(w.currentNode.nodeValue);
+      if (t.length < 6 || !p || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName) || p.closest('footer, header, nav') || btn.contains(p) || !vis(p)) continue;
+      out.set(t.replace(/\d+/g, '#'), [t, p]); } return out; };
+  const was = look(), said = lines(), rank = {panel: 3, message: 2, window: 1}, t0 = Date.now(), W = window.__radarPress = {kind: '', text: '', cover: 0};
+  const put = (kind, t, cover) => { if ((rank[kind] || 0) > (rank[W.kind] || 0)) Object.assign(W, {kind, text: clean(t).slice(0, 160), cover, ms: Date.now() - t0}); };
+  const tick = () => { try {
+    for (const [l, n] of look()) { if (was.has(l) && was.get(l) >= n * .7) continue;
+      const cover = n / pts.length, t = clean(text(l));
+      const btns = [l, ...deep(l, 'button, a, [role="button"], input[type="submit"]'), ...(l.shadowRoot ? deep(l.shadowRoot, 'button, a, [role="button"], input[type="submit"]') : [])].filter(b => b !== l && vis(b)).map(b => clean(b.innerText || b.value || b.getAttribute('aria-label')));
+      const fields = [...deep(l, 'input'), ...(l.shadowRoot ? deep(l.shadowRoot, 'input') : [])].filter(vis).map(i => [i.type, i.name, i.id, i.placeholder, i.getAttribute('aria-label'), i.autocomplete].join(' '));
+      if (cover >= .15 && (btns.some(b => b.length < 40 && PAY.test(b)) || fields.some(f => /\btel\b/.test(f) || FIELD.test(f)))) put('panel', t, cover);
+      else if (ASK.test(t) && t.length < 600) put('message', t, cover);
+      else if (cover >= .25 && !NEWS.test(t) && !BUSY.test(t)) put('window', t, cover); }
+    const b = btn.isConnected ? btn.getBoundingClientRect() : null;
+    for (const [k, [t, p]] of lines()) { if (said.has(k) || BUSY.test(t)) continue; const r = p.getBoundingClientRect();
+      if (ASK.test(t) || (b && r.top < b.bottom + 250 && r.bottom > b.top - 250 && r.left < b.right + 60 && r.right > b.left - 60 && !NEWS.test(t))) put('message', t, 0); }
+  } catch (e) {} };
+  W.stop = setInterval(tick, 250); setTimeout(() => clearInterval(W.stop), 25000); }"""
+
+# A form the browser itself refuses to send, or an unticked "I accept the terms" box: only in the cart's own form / near its words.
+# (Until 31 Dec 2026 any required field on the page counted, so a footer's newsletter box excused a dead button.)
+TERMS_FIRST_JS = r"""(btn) => { const f = btn.form || btn.closest('form');
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  if (f && f.querySelector('input:invalid, select:invalid, textarea:invalid')) return true;
+  return [...document.querySelectorAll('input[type="checkbox"]')].some(c => { const l = (c.labels && c.labels[0]) || c.closest('label');
+    return !c.checked && !c.closest('footer') && (vis(c) || (l && vis(l))) && /\bterms\b|terms|\bagree|\baccept/i.test([c.id, c.name, l && l.innerText].join(' ')); }); }"""
+
+
+def _press_checkout(ctx: Ctx, base: str) -> bool | str:
     """Press the cart page's own Checkout button once and check WHERE it leads. True: it opened this store's checkout (or a
     known checkout service). False: Radar did not press it (none it recognises, or it is switched off until the shopper
-    ticks a box) and the caller opens /checkout instead. Raises AssertionError for a dead button or another website.
+    ticks a box, or the store answered with a message) and the caller opens /checkout instead. "panel": it opened a payment
+    panel drawn into the cart page itself. Raises AssertionError for a dead button or another website.
     Nothing is typed, ticked or submitted beyond this one press."""
     page = ctx.sess.page
     hosts = _store_hosts(ctx, base)
     state = ctx.sess.__dict__
+    state["_radar_answered"] = False
     try:
         f = ctx.healer.find(page, "checkout_button")
     except LocatorNotFound:
@@ -4537,19 +4602,51 @@ def _press_checkout(ctx: Ctx, base: str) -> bool:
     going: list[str] = []
     on_req = lambda r: going.append(r.url) if r.is_navigation_request() and r.frame == page.main_frame else None
     page.on("request", on_req)
+    asked: list[str] = []
+
+    def on_dialog(d):       # the browser's own pop-up (alert): the store's answer. Closed at once, never accepted
+        asked.append(" ".join((d.message or "").split())[:160])
+        d.dismiss()
+
+    def answer() -> dict:
+        try:
+            return ctx.sess.evaluate("() => { const w = window.__radarPress; return w ? {kind: w.kind, text: w.text} : {}; }") or {}
+        except Exception:  # noqa: BLE001  the page is moving: that is an answer too, and the click loop sees it
+            return {}
+    page.on("dialog", on_dialog)
+    blocked = False
     try:
-        opened = _click_and_find_checkout(ctx, f.locator, base, secs=20.0)
+        try:
+            f.locator.scroll_into_view_if_needed(timeout=5000)
+            page.wait_for_timeout(300)
+            f.locator.evaluate(PRESS_WATCH_JS)
+            blocked = bool(f.locator.evaluate(TERMS_FIRST_JS))
+        except Exception:  # noqa: BLE001  no watcher: the press still counts, only the store's answer is not read
+            pass
+        opened = _click_and_find_checkout(ctx, f.locator, base, secs=20.0,
+                                          answered=lambda: bool(asked) or answer().get("kind") in ("panel", "message"))
     except AssertionError:
         raise
     except Exception as e:  # noqa: BLE001  covered by a banner, moved away, page gone: BugRadar's press failed, not the button
         raise NotJudged(f"checkout: BugRadar could not press the Checkout button ({str(e).splitlines()[0][:160]})") from e
     finally:
         page.remove_listener("request", on_req)
+        page.remove_listener("dialog", on_dialog)
     if not opened["kind"]:
         if going:       # the store was still answering: slow, not dead
             raise NotJudged(f"checkout: the Checkout button was pressed and {_path(going[-1])} was still loading after 20 s")
-        if ctx.sess.evaluate("() => !!document.querySelector('form input:invalid, input[type=checkbox][name*=\"terms\" i], input[type=checkbox][id*=\"terms\" i], input[type=checkbox][id*=\"agree\" i]')"):
-            state["_radar_why"] = "the store asks the shopper to accept terms first"
+        said = answer()
+        if said.get("kind") == "panel":
+            state["_radar_panel"] = said.get("text") or ""
+            return "panel"
+        if blocked:
+            state["_radar_why"], state["_radar_answered"] = "the store asks the shopper to accept terms first", True
+            return False
+        if asked or said.get("kind"):       # the button works: the store wants something first, or shows a window
+            state["_radar_answered"] = True
+            words = re.sub(r"[()]", "", asked[0] if asked else said.get("text") or "")[:70].strip()
+            state["_radar_why"] = (f"the store answered with a message: {words}" if asked or said["kind"] == "message"
+                                   else f"a window opened on the cart page that Radar does not read: {words or 'no words'}")
             return False
         ctx.expect("the Checkout button opens the checkout", "a checkout page", "nothing happened within 20 s of pressing it", False)
     kind, where = checkout_destination(opened["url"], hosts)
@@ -4666,11 +4763,11 @@ def _frame_box(frame):
         return None
 
 
-def _click_and_find_checkout(ctx: Ctx, loc, base: str, secs: float = 12.0) -> dict:
+def _click_and_find_checkout(ctx: Ctx, loc, base: str, secs: float = 12.0, answered=None) -> dict:
     """Click a control that should open a checkout and see WHERE it opened: a popup (new tab / window), an iframe over
     the page (a known app's host, or any new frame covering ≥ 30% of the screen), or the page moving to a checkout
     (Shopify's /checkouts/… on the store, or another site). {kind, target (Page/Frame), url, status, app} or
-    {kind: None} when nothing happened."""
+    {kind: None} when nothing happened, or, after 6 s, when `answered` says the store replied on the page itself."""
     from radar.discovery.detect import checkout_app_of
     page = ctx.sess.page
     popups: list = []
@@ -4689,7 +4786,7 @@ def _click_and_find_checkout(ctx: Ctx, loc, base: str, secs: float = 12.0) -> di
     try:
         loc.scroll_into_view_if_needed(timeout=5000)
         loc.click(timeout=8000)
-        t_end = time.time() + secs
+        t_end, t_said = time.time() + secs, time.time() + 6.0
         while time.time() < t_end:
             page.wait_for_timeout(500)
             if popups:
@@ -4723,6 +4820,8 @@ def _click_and_find_checkout(ctx: Ctx, loc, base: str, secs: float = 12.0) -> di
                         pass
                     return {"kind": "iframe", "target": f, "url": f.url, "status": None,
                             "app": app or (urlparse(f.url).hostname or "")}
+            if answered and time.time() > t_said and answered():
+                break
         if page.url != before_url:      # moved to another store page that is not a checkout: judged as landed there
             st = docs[-1][1] if docs else None
             return {"kind": "redirect", "target": page, "url": page.url, "status": st, "app": ""}

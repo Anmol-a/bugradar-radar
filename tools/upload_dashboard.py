@@ -403,7 +403,8 @@ def steps_of(case: dict) -> list[dict] | None:
 
 def checkout_how(run: dict) -> str | None:
     """How the cart check reached the checkout, for BugRadar's own records (30 Dec 2026): "pressed" (the store's own
-    Checkout button), "by address: <why the button was not pressed>", or "app" (a checkout app's own first screen). A pass
+    Checkout button), "pressed: payment panel on the cart page", "pressed, but: <what the store answered>" (then /checkout was
+    opened by its address), "by address: <why the button was not pressed>", or "app" (a checkout app's own first screen). A pass
     alone does not say whether the button was really pressed. None when the check did not get that far. Never an address:
     a checkout address carries the cart's own token."""
     for c in run.get("cases") or []:
@@ -413,7 +414,9 @@ def checkout_how(run: dict) -> str | None:
             if st.get("name") == "checkout_opens" and st.get("status") in ("pass", "warn"):
                 d = str(st.get("detail") or "")
                 if d.startswith("pressed the store's Checkout button"):
-                    return "pressed"
+                    return "pressed: payment panel on the cart page" if "a payment panel opened" in d else "pressed"
+                if b := re.search(r"the button was pressed but did not lead there: ([^()]{0,100})", d):
+                    return f"pressed, but: {b.group(1).strip()}"
                 m = re.search(r"the button itself was not pressed: ([^()]{0,100})", d)
                 return f"by address: {m.group(1).strip() or 'no reason given'}" if m else "app" if d else None
     return None
