@@ -3571,3 +3571,17 @@ def test_odd_but_working_stores_pass_and_say_what_was_left_out(tmp_path, mode, s
     c = _case(_cart_edit_only(mode, tmp_path), "cart.edit_and_checkout")
     assert c.verdict == "pass" and words in _steps(c)[step].detail, _why(c)
     assert "opens" in _steps(c)["checkout_opens"].detail or "opened" in _steps(c)["checkout_opens"].detail, _why(c)
+
+
+@pytest.mark.parametrize("mode,stages", [("healthy", ["home", "menu", "product", "add", "cart", "checkout"]), ("checkout_dead", ["home", "menu", "product", "add", "cart", "checkout"])])
+def test_the_shoppers_path_goes_up_in_six_small_pictures(mode, stages, tmp_path):
+    """29 Dec: 'your shopper's path' on the dashboard. Only for a store's own checks, never for a free scan."""
+    import base64
+    from tools.upload_dashboard import MAX_PATH_BYTES, to_payload
+    run, d = _scan(mode, tmp_path)
+    raw = json.loads((d / "run.json").read_text())
+    pics = [a for r in to_payload(raw, d, "", None, {"monitor_id": "m"})["results"] for a in r.get("artifacts") or [] if a["name"].startswith("path-")]
+    assert [a["name"] for a in sorted(pics, key=lambda a: [f"path-{s}.jpg" for s in stages].index(a["name"]))] == [f"path-{s}.jpg" for s in stages]
+    sizes = [len(base64.b64decode(a["data_base64"])) for a in pics]
+    assert all(1000 < n <= MAX_PATH_BYTES for n in sizes) and sum(sizes) < 400_000, sizes
+    assert not [a for r in to_payload(raw, d, "", None)["results"] for a in r.get("artifacts") or [] if a["name"].startswith("path-")]

@@ -4468,7 +4468,12 @@ def cart_edit(ctx: Ctx, url: str, variant_id: int, cart_path: str = "/cart", str
     # HARD since 29 Dec: a checkout that answers an error, a dead button or a button to another website means nobody can
     # buy. It was a warning inside a passing check, so the owner read "works". What the checkout page then shows
     # (fields, the product's name) stays a warning: it depends on language and layout.
-    ctx.steps.run("checkout_opens", checkout_opens, soft=soft and not hard_checkout)
+    # a picture of where the button led, pass or fail: the last one of "your shopper's path" (nothing was typed there)
+    ctx.steps.shooter, before = getattr(ctx.sess, "step_shot", None), ctx.steps.shooter
+    try:
+        ctx.steps.run("checkout_opens", checkout_opens, soft=soft and not hard_checkout)
+    finally:
+        ctx.steps.shooter = before
     if state.get("final"):
         ctx.steps.run("checkout_page_shows_order", checkout_renders, soft=True)
 

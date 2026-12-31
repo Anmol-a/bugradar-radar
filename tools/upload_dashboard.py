@@ -283,17 +283,47 @@ def error_of(case: dict) -> str | None:
     return "\n".join(parts)[:4000] or None
 
 
-def smaller(p: Path) -> tuple[str, str, bytes] | None:
+# "Your shopper's path" on the dashboard (29 Dec): the pictures the journey takes anyway, one per stage, made small. Only for a
+# store's own checks (never a free scan). The dashboard keeps the latest set per browser and deletes the one before.
+PATH_STAGES = (("home", "journey", ("open_homepage",)), ("menu", "journey", ("click_into_collection",)), ("product", "journey", ("click_into_product",)),
+               ("add", "journey", ("cart_received_this_product", "click_add_to_cart")), ("cart", "journey", ("checkout_button_ready", "cart_shows_product")),
+               ("checkout", "cart", ("checkout_opens",)))
+PATH_WIDTH, MAX_PATH_BYTES = 420, 120_000
+
+
+def path_pictures(run: dict, run_dir: Path) -> dict[str, list[dict]]:
+    """{case_id: [artifact, ...]}: at most one small JPEG per stage, named path-<stage>.jpg."""
+    out: dict[str, list[dict]] = {}
+    for stage, suite, names in PATH_STAGES:
+        for c in run.get("cases") or []:
+            if c.get("suite") != suite:
+                continue
+            steps = (c.get("attempts") or [{}])[-1].get("steps") or []
+            shot = next((s["shot"] for n in names for s in steps if s.get("name") == n and s.get("shot")), None)
+            p = run_dir / shot if shot else None
+            if not (p and p.is_file() and p.stat().st_size):
+                continue
+            small = smaller(p, PATH_WIDTH, 60)
+            data = small[2] if small else p.read_bytes()
+            if len(data) <= MAX_PATH_BYTES:
+                out.setdefault(c["case_id"], []).append({"kind": "screenshot", "name": f"path-{stage}.jpg", "content_type": "image/jpeg",
+                                                         "data_base64": base64.b64encode(data).decode()})
+                break
+    return out
+
+
+def smaller(p: Path, width: int | None = None, quality: int = 72) -> tuple[str, str, bytes] | None:
     """A full-page PNG as a JPEG no wider than SHOT_WIDTH: about a fifth of the size, still readable. Needs Pillow."""
     try:
         from io import BytesIO
         from PIL import Image
         with Image.open(p) as im:
             im = im.convert("RGB")
-            if im.width > SHOT_WIDTH:
-                im = im.resize((SHOT_WIDTH, round(im.height * SHOT_WIDTH / im.width)))
+            w = width or SHOT_WIDTH
+            if im.width > w:
+                im = im.resize((w, round(im.height * w / im.width)))
             buf = BytesIO()
-            im.save(buf, "JPEG", quality=72, optimize=True)
+            im.save(buf, "JPEG", quality=quality, optimize=True)
         return p.with_suffix(".jpg").name, "image/jpeg", buf.getvalue()
     except Exception:          # no Pillow on this machine, or an unreadable file: the caller falls back to the file as it is
         return None
@@ -421,6 +451,7 @@ def to_payload(run: dict, run_dir: Path, build: str, ci_url: str | None, extra_m
                project_label: str = "") -> dict:
     host = project_name(run, project_label)
     results, shots = [], 0
+    path = path_pictures(run, run_dir) if (extra_meta or {}).get("monitor_id") else {}
     for c in run.get("cases", []):
         status = STATUS.get(c.get("verdict"), "warning")
         last = (c.get("attempts") or [{}])[-1]
@@ -444,6 +475,8 @@ def to_payload(run: dict, run_dir: Path, build: str, ci_url: str | None, extra_m
                 item["artifacts"] = [{"kind": "screenshot", "name": shot[0], "content_type": shot[1],
                                       "data_base64": base64.b64encode(shot[2]).decode()}]
                 shots += 1
+        if path.get(c["case_id"]):
+            item["artifacts"] = (item.get("artifacts") or []) + path[c["case_id"]]
         results.append(item)
     # one line for the store itself, in every run: it fails when the store cannot be opened, is "not tested" when Radar
     # is not allowed in or the platform is not supported, and passes otherwise (so a store coming back closes the problem)
