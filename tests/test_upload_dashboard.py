@@ -458,6 +458,10 @@ def test_upload_says_how_the_checkout_was_reached(tmp_path):
     assert how("/checkout opened by its address at /checkouts/cn/SECRET (the button itself was not pressed: it is switched off, "
                "usually until the shopper accepts the terms)") == "by address: it is switched off, usually until the shopper accepts the terms"
     assert how("/checkout opened by its address at /checkout (the button itself was not pressed: )") == "by address: no reason given"
+    assert how("pressed the store's Checkout button: a payment panel opened on the cart page itself (Choose how to pay); nothing chosen, typed or paid") == \
+        "pressed: payment panel on the cart page"
+    assert how("/checkout opened by its address at /checkouts/cn/SECRET (the button was pressed but did not lead there: the store answered with a message: Minimum order $55)") == \
+        "pressed, but: the store answered with a message: Minimum order $55"
     assert how("GoKwik checkout opened (popup, pay.example): a phone box; nothing typed") == "app"
     assert how("", "fail") is None                                                              # a broken checkout has its own reason
     assert up.to_payload({**_cart_run("x"), "cases": []}, tmp_path, "", None)["run"]["meta"]["checkout"] is None
@@ -467,3 +471,4 @@ def test_the_robot_still_writes_the_words_checkout_how_reads():
     """checkout_how reads the step's own sentence: when library.py changes those words, this fails first."""
     src = (Path(up.__file__).parent.parent / "radar" / "checks" / "library.py").read_text()
     assert "pressed the store's Checkout button: opened" in src and "the button itself was not pressed: " in src
+    assert "a payment panel opened" in src and "the button was pressed but did not lead there: " in src

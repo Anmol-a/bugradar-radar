@@ -298,6 +298,11 @@ Modes (to prove Radar catches and heals what it should):
   checkout_hijack  (29 Dec) the cart page's Checkout button sends the shopper to another website (localhost/secure-checkout/
                    instead of the store): a copy of the checkout, as hijacked apps did in October 2026 -> FAILS, names it
   checkout_dead    the Checkout button does nothing at all -> FAILS after 20 s
+  checkout_panel / checkout_panel_closed  (31 Dec) the button draws a payment panel into the cart page (open / closed shadow root)
+  checkout_minimum  the button opens a window: minimum order $55. checkout_alert: the browser's own pop-up asks for a date
+  checkout_inline  a plain line of text next to the button for 3 s. All five are answers, never a dead button
+  checkout_dead_newsletter  a dead button on a page whose footer has a required newsletter box -> FAILS (31 Dec: it passed)
+  checkout_dead_noise  a dead button while a chat nudge and a newsletter popup appear by themselves -> FAILS
   checkout_terms   the Checkout button does nothing until 'I accept the terms' is ticked -> not pressed twice, /checkout
                    opened by its address instead; PASSES, says so
   checkout_refused /checkout answers HTTP 403 (the platform keeps robots out) -> 'could not be verified', never broken
@@ -680,6 +685,25 @@ CHECKOUT_FORMS = {
     "checkout_dead": '<button type="button" name="checkout">Check out</button>',
     "checkout_terms": """<label><input type="checkbox" id="terms-agree"> I accept the terms</label>
       <button type="button" name="checkout" onclick="if (document.getElementById('terms-agree').checked) location.href = '/checkout'; else alert('Please accept the terms')">Check out</button>""",
+}
+# 31 Dec: answers a store gives on the cart page itself, all with a required newsletter box in the footer (most themes have one)
+_BTN = '<button type="button" name="checkout" onclick="%s">Check out</button>'
+_NEWS = '<footer><form action="/contact"><input type="email" name="contact[email]" placeholder="Email" required><button>Subscribe</button></form></footer>'
+_PANEL = """<script>function panel(mode) { setTimeout(() => { const h = document.createElement('pay-panel'); document.body.append(h);
+  h.attachShadow({mode}).innerHTML = `<div style="position:fixed;inset:0;background:#0008;z-index:99"><div style="margin:0 auto;width:440px;max-width:100%%;height:100%%;background:#fff">
+  <h2>Choose how to pay</h2><label><input type="radio" checked> Pay in full</label><p>Total 854.05</p><button>Pay 854.05 now</button></div></div>`; }, 1200); }</script>"""
+CHECKOUT_FORMS |= {
+    "checkout_panel": _BTN % "panel('open')" + _PANEL.replace("%%", "%") + _NEWS,
+    "checkout_panel_closed": _BTN % "panel('closed')" + _PANEL.replace("%%", "%"),
+    "checkout_minimum": _BTN % "document.getElementById('min').style.display = 'block'" + """<div id="min" style="display:none;position:fixed;inset:0;background:#0008;z-index:99">
+      <div style="background:#fff;margin:300px 20px"><h3>Minimum order not met for delivery</h3><p>Our minimum order total for shipping is <strong>$55</strong>.</p></div></div>""",
+    "checkout_alert": _BTN % "alert('Select a delivery date (and time) first')",
+    "checkout_inline": _BTN % "const p = document.getElementById('say'); p.textContent = 'Bitte zuerst einen Liefertag nennen'; setTimeout(() => p.textContent = '', 3000)" + '<p id="say"></p>',
+    "checkout_dead_newsletter": CHECKOUT_FORMS["checkout_dead"] + _NEWS,
+    "checkout_dead_noise": CHECKOUT_FORMS["checkout_dead"] + _NEWS + """<script>setTimeout(() => { const d = document.createElement('div');
+      d.style = 'position:fixed;right:20px;bottom:20px;width:220px;height:60px;background:#fff;z-index:9'; d.textContent = 'Free shipping unlocked! Check out now.'; document.body.append(d); }, 5000);
+      setTimeout(() => { const d = document.createElement('div'); d.style = 'position:fixed;inset:0;background:#fff;z-index:99';
+      d.innerHTML = '<h2>10% off your first order</h2><p>Subscribe to our newsletter</p><input type="email" placeholder="Email"><button>Subscribe</button>'; document.body.append(d); }, 9000);</script>""",
 }
 TP_APPS = {"tp_checkout": "gokwik", "tp_checkout_popup": "shopflo", "tp_checkout_blank": "gokwik",   # journey 35
            "tp_checkout_script_404": "gokwik"}
